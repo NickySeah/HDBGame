@@ -9,6 +9,8 @@ export const load = (): State | null => {
     const s = JSON.parse(localStorage.getItem(KEY) ?? 'null') as State | null
     if (!s || s.v !== 1 || (s.scene !== 'ending' && !SCENES[s.scene])) return null
     if (s.scene === 'ending') { if (!s.apart && !s.home) return null } else { SCENES[s.scene].lines(s); SCENES[s.scene].choices(s) }
+    // Saves from before people had a body type.
+    s.looks.forEach((l, i) => { l.body ??= i as 0 | 1 })
     return s
   } catch { return null }
 }

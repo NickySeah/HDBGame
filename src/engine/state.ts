@@ -4,7 +4,7 @@ import { enhancedGrant, legalFee, loanYears, maxLoan, stampDuty, type LoanKind }
 export type Start = 'early' | 'mid' | 'high'
 export type Priority = 'location' | 'price' | 'speed' | 'parents'
 export type Lifestyle = 'tight' | 'normal' | 'generous'
-export interface Look { skin: number; hair: number; top: number }
+export interface Look { body: 0 | 1; skin: number; hair: number; top: number }
 
 export interface Home {
   kind: 'bto' | 'resale'

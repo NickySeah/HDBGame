@@ -19,9 +19,13 @@ a { color: var(--blue) }
 
 .cover { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: minmax(260px, 1fr) auto; }
 .view { position: relative; overflow: hidden; background: var(--deep) }
-.view3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block }
+.view { isolation: isolate }
+.wait { position: absolute; z-index: -1; inset: 0; display: grid; place-items: center; color: #dfe5ff; font-size: 15px }
+.view3d { transition: opacity .25s; position: absolute; inset: 0; width: 100%; height: 100%; display: block }
 .cinema { position: fixed; inset: 0; background: #0a1238; display: grid; grid-template-rows: 1fr auto; z-index: 5 }
 .screen { position: relative; overflow: hidden }
+.screen .view3d { transition: none }
+.screen::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 58%, rgb(6 8 20 / .42)) }
 .caption { margin: 0; max-width: none; min-height: 116px; padding: 20px 110px 24px 24px; color: #fff; font: 600 clamp(20px, 2.6vw, 30px)/1.25 'Gabarito Variable', system-ui, sans-serif; text-wrap: balance }
 .caption b { display: block; font: 600 15px/1.4 'Figtree Variable', system-ui, sans-serif; color: var(--sun) }
 .cinema button { position: absolute; right: 16px; bottom: 34px; min-height: 48px; min-width: 76px; border: 2px solid #8fa3ea; border-radius: 10px; background: none; color: #fff; font-weight: 600 }
@@ -42,6 +46,9 @@ legend { font-size: 21px; font-weight: 600; padding: 0; margin-bottom: 10px }
 .pair svg { height: 100% }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 0 20px }
 label { font-weight: 600 }
+label.graphics { font-weight: 400; font-size: 14px; display: inline-flex; align-items: center; gap: 8px }
+label.graphics select { color: #14204a; background: #fff }
+label.graphics select { width: auto; min-height: 40px; padding: 4px 8px; margin: 0; font-size: 14px }
 input:not([type=radio], [type=checkbox]), select { width: 100%; min-height: 46px; padding: 8px 12px; border: 2px solid #b9c4ee; border-radius: 10px; background: #fff; display: block; margin: 4px 0 8px }
 .swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 2px }
 .swatches span { width: 42px; font-size: 14px }

@@ -1,122 +1,157 @@
 import * as THREE from 'three'
+import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import type { Look } from '../engine/state'
-import { HAIR, SKINS, TOPS } from '../ui/palette'
-import { ball, box, cyl, group, mat, mesh } from './kit'
+import { SKIN_TINTS, TOPS } from '../ui/palette'
+import { color, data, model } from './assets'
 
-/** Arms are [forward, outward, elbow]. Legs are [hip, knee]. Forward and bent are negative for arms and hips. */
-interface Pose { l: [number, number, number]; r: [number, number, number]; ll: [number, number]; rl: [number, number]; body?: number; head?: number; y?: number; tilt?: number }
-const legs: Pick<Pose, 'll' | 'rl'> = { ll: [0, 0], rl: [0, 0] }
-const seat: Pick<Pose, 'll' | 'rl' | 'y'> = { ll: [-1.5, 1.45], rl: [-1.5, 1.45], y: -0.17 }
+type D = [number, number, number]
+/** Where the upper arm, forearm, thigh and shin of the LEFT side point, as [out, up, forward]. The right side mirrors them unless given. */
+interface Pose { arm: [D, D]; armR?: [D, D]; leg?: [D, D]; legR?: [D, D]; lean?: number; head?: number; hips?: number; curl?: number; lie?: boolean; palm?: number }
+const REST: [D, D] = [[0.16, -1, 0], [0.08, -1, 0.16]], LEGS: [D, D] = [[0.09, -1, 0.02], [0.02, -1, -0.03]]
+const SEAT: { leg: [D, D]; hips: number } = { leg: [[0.13, -0.1, 1], [0.02, -1, 0.04]], hips: 0.53 }
+const LAP: [D, D] = [[0.2, -1, 0.3], [-0.22, -0.2, 1]]
 export const POSES = {
-  stand: { l: [0.05, 0.13, -0.2], r: [0.05, 0.13, -0.2], ...legs },
-  phone: { l: [0.05, 0.13, -0.2], r: [-0.75, -0.12, -1.55], ...legs, head: 0.32, body: 0.04 },
-  cheer: { l: [-2.75, 0.35, -0.25], r: [-2.75, 0.35, -0.25], ...legs, head: -0.18 },
-  sad: { l: [-0.05, 0.05, -0.08], r: [-0.05, 0.05, -0.08], ...legs, body: 0.12, head: 0.28 },
-  hug: { l: [-1.15, -0.1, -0.75], r: [-1.15, -0.1, -0.75], ...legs, head: 0.12, body: 0.06 },
-  reach: { l: [0.05, 0.13, -0.2], r: [-1.35, 0, -0.15], ...legs, body: 0.05 },
-  hold: { l: [0.05, 0.13, -0.2], r: [-1.25, -0.1, -0.85], ...legs },
-  point: { l: [0.05, 0.13, -0.2], r: [-1.75, 0.25, -0.05], ...legs, head: -0.15 },
-  hips: { l: [0.35, 0.75, -1.5], r: [0.35, 0.75, -1.5], ...legs, head: -0.08 },
-  sit: { l: [-0.55, 0.06, -0.55], r: [-0.55, 0.06, -0.55], ...seat },
-  sitPhone: { l: [-0.5, 0.05, -0.5], r: [-0.75, -0.12, -1.5], ...seat, head: 0.32 },
-  sitDrink: { l: [-0.75, 0, -0.75], r: [-0.95, -0.1, -1.15], ...seat },
-  type: { l: [-0.8, -0.06, -0.75], r: [-0.8, -0.06, -0.75], ...seat, head: 0.18, body: 0.06 },
-  sitSad: { l: [-0.75, -0.05, -0.6], r: [-0.75, -0.05, -0.6], ...seat, head: 0.27, body: 0.14 },
-  sitCheer: { l: [-2.7, 0.35, -0.2], r: [-2.7, 0.35, -0.2], ...seat, head: -0.15 },
-  floor: { l: [-0.6, 0.05, -0.95], r: [-0.85, -0.05, -1.35], ll: [-1.45, 1.9], rl: [-1.45, 1.9], y: -0.5 },
-  bedSit: { l: [-0.35, 0.1, -0.5], r: [-0.8, -0.1, -1.5], ll: [-1.5, 0.05], rl: [-1.5, 0.05], y: -0.02, head: 0.25 },
-  lie: { l: [0.02, 0.1, -0.1], r: [0.02, 0.1, -0.1], ...legs, tilt: -Math.PI / 2 },
+  stand: { arm: REST },
+  phone: { arm: REST, armR: [[0.12, -1, 0.22], [-0.42, 0.55, 0.75]], head: 0.3 },
+  cheer: { arm: [[0.55, 1, 0.12], [0.12, 1, 0.1]], head: -0.16, curl: 1.1 },
+  sad: { arm: [[0.1, -1, 0.04], [0, -1, 0.12]], lean: 0.12, head: 0.38 },
+  hug: { arm: [[0.25, -0.5, 1], [-0.55, 0.12, 1]], head: 0.1, lean: 0.06 },
+  reach: { arm: REST, armR: [[0.02, -0.45, 1], [-0.05, 0.02, 1]], lean: 0.05, head: 0.15 },
+  hold: { arm: REST, armR: [[0.1, -1, 0.2], [-0.2, 0.35, 1]] },
+  point: { arm: REST, armR: [[0.25, 0.16, 1], [0.12, 0.2, 1]], head: -0.08 },
+  hips: { arm: [[0.98, -1, -0.34], [-0.6, -0.82, 0.38]], curl: 0.9 },
+  sit: { arm: LAP, ...SEAT },
+  sitPhone: { arm: LAP, armR: [[0.12, -1, 0.3], [-0.45, 0.4, 0.9]], ...SEAT, head: 0.3 },
+  sitDrink: { arm: LAP, armR: [[0.22, -0.7, 0.6], [-0.35, 0.62, 0.62]], ...SEAT },
+  type: { arm: [[0.14, -1, 0.42], [-0.2, 0.0, 1]], ...SEAT, head: 0.16, lean: 0.08 },
+  sitSad: { arm: LAP, ...SEAT, head: 0.42, lean: 0.16 },
+  sitCheer: { arm: [[0.55, 1, 0.12], [0.12, 1, 0.1]], ...SEAT, head: -0.14, curl: 1.1 },
+  floor: { arm: [[0.22, -1, 0.35], [-0.35, 0, 1]], armR: [[0.16, -1, 0.35], [-0.35, 0.3, 1]], leg: [[0.85, 0.1, 0.9], [-1, -0.16, 0.15]], hips: 0.13 },
+  bedSit: { arm: LAP, armR: [[0.12, -1, 0.3], [-0.45, 0.4, 0.9]], ...SEAT, hips: 0.56, head: 0.28 },
+  lie: { arm: [[0.22, -1, -0.05], [0.04, -1, -0.02]], lie: true, head: 0.12 },
 } satisfies Record<string, Pose>
 export type PoseName = keyof typeof POSES
 export type Prop = 'phone' | 'key' | 'cup' | 'flowers'
 export type Face = 'smile' | 'sad' | 'wow' | 'sleep' | 'calm'
 
+const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), q = new THREE.Quaternion()
+const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(o)
+interface Limb { bone: THREE.Bone; rest: THREE.Quaternion; dir: THREE.Vector3; now: THREE.Vector3 }
+
+/** What people are made of. Loaded once, then shared. */
+const parts = async (b: 'm' | 'f', hair: number) => {
+  const [body, skin, top, jeans, cloth, shoes, eyes, brow, lash, teeth, hairMap] = await Promise.all([model(b), color(`${b}_skin`), color(`${b}_top`), color(`${b}_jeans`), data(`${b}_cloth_n`), color('shoes'), color('eyes'), color(`${b}_brow`), color(`${b}_lash`), color('teeth'), hair === 2 ? null : color(`hair${hair}`)])
+  return { body, skin, top, jeans, cloth, shoes, eyes, brow, lash, teeth, hairMap }
+}
+
 export class Person {
   root = new THREE.Group()
-  private tiltG = new THREE.Group(); private hips = new THREE.Group(); private torso = new THREE.Group(); head = new THREE.Group()
-  private arms: THREE.Group[] = []; private elbows: THREE.Group[] = []; private thighs: THREE.Group[] = []; private knees: THREE.Group[] = []
-  private eyes: THREE.Object3D[] = []; private brows: THREE.Object3D[] = []; private mouths = {} as Record<Face, THREE.Object3D>
   hand = new THREE.Group()
-  private phone: THREE.Object3D; private key: THREE.Object3D; private cup: THREE.Object3D; private flowers: THREE.Object3D
+  private top: THREE.MeshStandardMaterial; private own: string
   pose: PoseName = 'stand'; face: Face = 'calm'; walking = false; hop = 0; lookY = 0; lookX = 0
-  private t = Math.random() * 9; private now = { y: 0, body: 0, head: 0, tilt: 0 }
+  private rig = new THREE.Group(); private bones: Record<string, THREE.Bone> = {}; private rest: Record<string, THREE.Quaternion> = {}
+  private limbs: Record<string, Limb> = {}; private morphs: THREE.Mesh[] = []; private legs: THREE.Mesh[] = []; private faces: Record<string, number> = { smile: 0, sad: 0, wow: 0, blink: 0 }
+  private hipY = 0.9; private t = Math.random() * 9; private now = { hips: 0.9, lean: 0, head: 0, lie: 0, curl: 0.3, y: 0, x: 0 }
+  private props: Record<Prop, THREE.Object3D>; private fingers: { b: THREE.Bone; q: THREE.Quaternion; axis: THREE.Vector3; k: number }[] = []
 
-  constructor(look: Look) {
-    const skin = mat(SKINS[look.skin]), hair = mat(HAIR[look.hair]), top = mat(TOPS[look.top]), pants = mat(look.top === 0 ? '#33489c' : '#2b3566'), dark = mat('#221c22')
-    const { tiltG, hips, torso, head } = this
-    this.root.add(tiltG); tiltG.add(hips); hips.position.y = 0.66; hips.add(torso)
-    // Body: a soft bell shape
-    const pts = [[0, -0.09], [0.15, -0.08], [0.185, 0], [0.18, 0.12], [0.195, 0.28], [0.19, 0.37], [0.13, 0.43], [0.06, 0.45], [0, 0.45]].map(p => new THREE.Vector2(p[0], p[1]))
-    const bodyMesh = mesh(new THREE.LatheGeometry(new THREE.SplineCurve(pts).getPoints(24), 28), top); bodyMesh.scale.z = 0.8; torso.add(bodyMesh)
-    const hip = ball(0.17, pants, [0, -0.04, 0], [1.03, 0.72, 0.86]); hips.add(hip)
-    torso.add(cyl(0.062, 0.07, 0.14, skin, [0, 0.47, 0]))
-    // Head
-    head.position.y = 0.5; torso.add(head)
-    head.add(ball(0.235, skin, [0, 0.22, 0], [0.95, 1.03, 0.92]))
-    for (const x of [-1, 1]) {
-      head.add(ball(0.045, skin, [x * 0.222, 0.2, 0], [0.55, 1, 0.8]))
-      const eye = group([x * 0.083, 0.225, 0.2], ball(0.026, dark, [0, 0, 0], [1, 1.25, 0.5]), ball(0.008, mat('#fff'), [0.008, 0.012, 0.012])); this.eyes.push(eye)
-      const brow = box(0.062, 0.013, 0.012, hair, [x * 0.085, 0.295, 0.198], 0.005); this.brows.push(brow)
-      const blush = ball(0.032, mat('#ef8f7a'), [x * 0.135, 0.15, 0.171], [1, 0.6, 0.25]); blush.castShadow = false
-      head.add(eye, brow, blush)
+  static async make(look: Look) { return new Person(look, await parts(look.body ? 'f' : 'm', look.hair)) }
+
+  private constructor(look: Look, p: Awaited<ReturnType<typeof parts>>) {
+    const body = clone(p.body); this.rig.add(body); this.root.add(this.rig)
+    const size = look.body ? 1.05 : 1.03; body.scale.multiplyScalar(size)
+    const tone = new THREE.Color(SKIN_TINTS[look.skin]), hairMat = std({ map: p.hairMap, color: p.hairMap ? '#fff' : '#17120f', roughness: 0.5, side: THREE.DoubleSide, alphaTest: p.hairMap ? 0.42 : 0, envMapIntensity: 0.7 })
+    const soft = (map: THREE.Texture) => std({ map, transparent: true, depthWrite: false, roughness: 0.9, side: THREE.DoubleSide, alphaTest: 0.02 })
+    const mats: Record<string, THREE.Material> = {
+      skin: std({ map: p.skin, color: tone, roughness: 0.55, envMapIntensity: 0.8 }), shoes: std({ map: p.shoes, roughness: 0.6 }), eyes: std({ map: p.eyes, roughness: 0.08, transparent: true, alphaTest: 0.01 }),
+      brows: soft(p.brow), lashes: soft(p.lash), teeth: std({ map: p.teeth, color: '#b9aca6', roughness: 0.35, alphaTest: 0.1 }),
     }
-    head.add(ball(0.02, skin, [0, 0.18, 0.222]))
-    const arc = (r: number, len: number, flip: boolean) => mesh(new THREE.TorusGeometry(r, 0.0085, 8, 20, len), dark, [0, 0, 0], [0, 0, flip ? (Math.PI - len) / 2 : Math.PI + (Math.PI - len) / 2])
-    this.mouths = { smile: group([0, 0.142, 0.202], arc(0.05, 2.3, false)), sad: group([0, 0.082, 0.203], arc(0.042, 2, true)), wow: group([0, 0.108, 0.203], ball(0.036, mat('#7a2a2a'), [0, 0, 0], [1, 1.15, 0.3])), sleep: group([0, 0.115, 0.206], ball(0.013, dark, [0, 0, 0], [1.2, 0.8, 0.4])), calm: group([0, 0.155, 0.202], arc(0.06, 1.2, false)) }
-    head.add(...Object.values(this.mouths))
-    this.makeHair(look.hair, hair)
-    // Limbs
-    const limb = (r: number, len: number, m: THREE.Material) => mesh(new THREE.CapsuleGeometry(r, len, 6, 14), m, [0, -len / 2, 0])
-    for (const x of [1, -1]) {
-      const arm = group([x * 0.185, 0.37, 0], ball(0.066, top), limb(0.056, 0.2, top)), elbow = group([0, -0.21, 0], limb(0.044, 0.17, skin), ball(0.054, skin, [0, -0.21, 0]))
-      arm.add(elbow); torso.add(arm); this.arms.push(arm); this.elbows.push(elbow)
-      if (x === -1) { this.hand.position.set(0, -0.23, 0.03); elbow.add(this.hand) }
-      const thigh = group([x * 0.085, -0.03, 0], limb(0.078, 0.26, pants)), knee = group([0, -0.28, 0], limb(0.066, 0.24, pants), box(0.12, 0.08, 0.21, mat('#fff'), [0, -0.3, 0.035], 0.035))
-      thigh.add(knee); hips.add(thigh); this.thighs.push(thigh); this.knees.push(knee)
+    const top = std({ map: p.top, normalMap: p.cloth, color: TOPS[look.top], roughness: 0.92 }), jeans = std({ map: p.jeans, normalMap: p.cloth, roughness: 0.88 })
+    this.top = top; this.own = TOPS[look.top]
+    const gone: THREE.Object3D[] = []
+    body.traverse(o => {
+      if ((o as THREE.Bone).isBone) this.bones[o.name] = o as THREE.Bone
+      const m = o as THREE.SkinnedMesh; if (!m.isMesh) return
+      const name = [m.name, m.parent?.name ?? ''].map(n => n.replace(/_\d+$/, '')).find(n => /^(hair\d|skin|clothes|shoes|eyes|brows|lashes|teeth)$/.test(n)) ?? ''
+      if (/^hair/.test(name)) { if (name !== `hair${look.hair}`) { gone.push(m); return } m.material = hairMat }
+      else if (name === 'clothes') m.material = /_2$/.test(m.name) ? jeans : top
+      else m.material = mats[name]
+      m.frustumCulled = false; m.castShadow = /hair|skin|clothes|shoes/.test(name); m.receiveShadow = /skin|clothes/.test(name)
+      if (m.material === jeans || name === 'shoes') this.legs.push(m)
+      if (m.morphTargetInfluences) this.morphs.push(m)
+    })
+    gone.forEach(o => o.removeFromParent())
+    this.root.updateMatrixWorld(true)
+    for (const [n, b] of Object.entries(this.bones)) this.rest[n] = b.getWorldQuaternion(new THREE.Quaternion())
+    const at = (n: string) => this.bones[n].getWorldPosition(new THREE.Vector3())
+    for (const s of ['L', 'R']) for (const [a, b, c] of [[`upperarm01${s}`, `lowerarm01${s}`, 'arm'], [`lowerarm01${s}`, `wrist${s}`, 'fore'], [`upperleg01${s}`, `lowerleg01${s}`, 'thigh'], [`lowerleg01${s}`, `foot${s}`, 'shin']]) this.limbs[c + s] = { bone: this.bones[a], rest: this.rest[a], dir: at(b).sub(at(a)).normalize(), now: new THREE.Vector3(0, -1, 0) }
+    this.hipY = at('upperleg01L').y
+    for (const s of ['L', 'R']) for (let f = 1; f <= 5; f++) for (let j = 1; j <= 3; j++) {
+      const b = this.bones[`finger${f}-${j}${s}`]; if (!b) continue
+      // Fingers curl about the line across the palm.
+      const across = at(`finger2-1${s}`).sub(at(`finger5-1${s}`)).normalize().multiplyScalar(s === 'L' ? 1 : -1)
+      this.fingers.push({ b, q: b.quaternion.clone(), axis: across.applyQuaternion(this.rest[b.name].clone().invert()), k: f === 1 ? 0.25 : 1 })
     }
-    this.phone = group([0, -0.03, 0.03], box(0.085, 0.17, 0.014, '#15204a', [0, 0, 0], 0.012), box(0.073, 0.15, 0.004, mat('#cfe0ff', 1.4), [0, 0, -0.009], 0.002))
-    this.key = group([0, -0.06, 0.03], mesh(new THREE.TorusGeometry(0.035, 0.009, 8, 20), mat('#ffc83d', 0.4)), box(0.018, 0.12, 0.01, mat('#ffc83d', 0.4), [0, -0.09, 0], 0.004), box(0.045, 0.016, 0.01, mat('#ffc83d', 0.4), [0.018, -0.13, 0], 0.004))
-    this.cup = group([0, -0.02, 0.07], cyl(0.05, 0.038, 0.09, '#fff'), cyl(0.045, 0.045, 0.005, '#5a2c18', [0, 0.044, 0]))
-    this.cup.rotation.x = 1.9
-    this.flowers = group([0, 0, 0.06], cyl(0.02, 0.012, 0.16, '#3f8f5a', [0, -0.02, 0]))
-    for (let i = 0; i < 9; i++) this.flowers.add(ball(0.038, ['#f6a9bb', '#fff', '#ffc83d'][i % 3], [Math.cos(i * 2.4) * 0.018 * Math.sqrt(i) * 1.2, 0.08 + (i % 3) * 0.015, Math.sin(i * 2.4) * 0.018 * Math.sqrt(i) * 1.2]))
-    this.flowers.rotation.x = 1.9
-    this.hand.add(this.phone, this.key, this.cup, this.flowers); this.carry(null)
-    this.snap()
+    const wrist = this.bones.wristR, mid = at('finger3-1R'); wrist.add(this.hand); this.hand.position.copy(wrist.worldToLocal(mid.clone())); this.hand.quaternion.copy(this.rest.wristR).invert(); this.hand.scale.setScalar(1 / size)
+    this.props = makeProps(); this.hand.add(...Object.values(this.props)); this.carry(null); this.snap()
   }
-  private makeHair(style: number, m: THREE.Material) {
-    const cap = (cut: number, s = 1) => { const o = mesh(new THREE.SphereGeometry(0.25 * s, 28, 20, 0, Math.PI * 2, 0, cut), m, [0, 0.235, -0.012], [-0.42, 0, 0]); o.scale.set(0.98, 1.04, 0.98); return o }
-    const h = this.head
-    if (style === 0) { h.add(cap(1.5)); for (let i = 0; i < 6; i++) h.add(ball(0.07, m, [-0.13 + i * 0.052, 0.415 - Math.abs(i - 2) * 0.012, 0.115], [1, 0.62, 0.9])) }
-    if (style === 1) { h.add(cap(1.62, 1.02), box(0.45, 0.46, 0.17, m, [0, 0.06, -0.14], 0.08), ball(0.13, m, [-0.1, 0.385, 0.12], [1.2, 0.5, 0.7]), ball(0.13, m, [0.12, 0.38, 0.11], [1, 0.5, 0.7])); for (const x of [-1, 1]) h.add(box(0.07, 0.36, 0.13, m, [x * 0.215, 0.12, -0.03], 0.034)) }
-    if (style === 2) { h.add(cap(1.5)); const r = 0.225; for (let i = 0; i < 26; i++) { const a = i * 2.4, y = 1 - i / 26 * 0.95, q = Math.sqrt(1 - y * y); const z = Math.sin(a) * q * r; if (y < 0.62 && z > 0.04) continue; h.add(ball(0.075, m, [Math.cos(a) * q * r, 0.25 + y * r, z - 0.015])) } }
-    if (style === 3) { h.add(cap(1.56), ball(0.105, m, [0, 0.52, -0.07]), ball(0.12, m, [-0.08, 0.4, 0.1], [1.2, 0.45, 0.8]), ball(0.12, m, [0.1, 0.395, 0.1], [1.1, 0.45, 0.8])) }
-  }
-  carry(what: Prop | null) { this.phone.visible = what === 'phone'; this.key.visible = what === 'key'; this.cup.visible = what === 'cup'; this.flowers.visible = what === 'flowers' }
-  /** Jump straight into the pose, for the first frame of a shot. */
+  /** Changes the colour of the top for a while. */
+  dress(c: string | null) { this.top.color.set(c ?? this.own) }
+  carry(what: Prop | null) { for (const [k, o] of Object.entries(this.props)) o.visible = k === what }
   snap() { this.update(100) }
+  /** Turns a bone by `turn`, measured in the body's own axes from how it stands at rest. */
+  private set(name: string, turn: THREE.Quaternion) {
+    const b = this.bones[name]; if (!b) return
+    b.parent!.getWorldQuaternion(q).invert(); q.multiply(this.base).multiply(turn).multiply(this.rest[name]); b.quaternion.copy(q); b.updateMatrixWorld(true)
+  }
+  private base = new THREE.Quaternion()
   update(dt: number) {
     this.t += Math.min(dt, 0.1)
-    const p: Pose = POSES[this.pose], t = this.t, k = 1 - Math.exp(-dt * 8)
-    const to = (o: THREE.Euler, a: 'x' | 'y' | 'z', v: number) => { o[a] += (v - o[a]) * k }
-    const w = this.walking ? Math.sin(t * 8.5) : 0, breathe = Math.sin(t * 2.1) * 0.012
-    const arm = [p.l, p.r]
-    for (const i of [0, 1]) {
-      const s = i ? -1 : 1, a = arm[i], swing = this.walking && (a[0] > -0.4) ? -s * w * 0.55 : 0
-      const wave = this.hop ? Math.sin(t * 11 + i) * 0.14 : 0
-      to(this.arms[i].rotation, 'x', a[0] + swing); to(this.arms[i].rotation, 'z', s * (a[1] + breathe + wave)); to(this.elbows[i].rotation, 'x', a[2])
-      const l = i ? p.rl : p.ll
-      to(this.thighs[i].rotation, 'x', l[0] + s * w * 0.6); to(this.knees[i].rotation, 'x', l[1] + (this.walking ? Math.max(0, -s * Math.cos(t * 8.5)) * 0.7 : 0))
+    const p: Pose = POSES[this.pose], t = this.t, k = 1 - Math.exp(-dt * 7), n = this.now
+    const w = this.walking ? Math.sin(t * 6.4) : 0, w2 = this.walking ? Math.cos(t * 6.4) : 0, breathe = Math.sin(t * 1.9) * 0.012
+    const go = (a: number, b: number) => a + (b - a) * k
+    n.hips = go(n.hips, p.hips ?? this.hipY); n.lean = go(n.lean, p.lean ?? 0); n.head = go(n.head, (p.head ?? 0) + this.lookX); n.lie = go(n.lie, p.lie ? 1 : 0); n.curl = go(n.curl, p.curl ?? 0.32); n.y = go(n.y, this.lookY)
+    const jump = this.hop ? Math.abs(Math.sin(t * 5.6)) * 0.16 * this.hop : 0
+    for (const m of this.legs) m.visible = n.lie < 0.5 // under the covers, where they would only poke through
+    this.rig.rotation.x = -n.lie * Math.PI / 2; this.rig.position.set(0, n.hips - this.hipY + jump - (this.walking ? Math.abs(w2) * 0.018 : 0), 0)
+    this.root.updateMatrixWorld(true); this.rig.getWorldQuaternion(this.base)
+    const sway = Math.sin(t * 0.7) * 0.012, lean = new THREE.Quaternion().setFromAxisAngle(X, n.lean * 0.5 + breathe * 0.4), part = new THREE.Quaternion().setFromAxisAngle(Y, -w * 0.07 + n.y * 0.12)
+    this.set('spine05', lean.clone().multiply(part)); lean.multiply(lean); this.set('spine03', lean.clone().multiply(part))
+    const chest = lean.clone().multiply(part); this.set('spine01', chest)
+    const face = new THREE.Quaternion().setFromAxisAngle(Y, n.y).multiply(new THREE.Quaternion().setFromAxisAngle(X, n.lean + n.head + breathe)).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), sway * 1.6))
+    this.set('neck01', chest.clone().slerp(face, 0.45)); this.set('head', face)
+    for (const s of ['L', 'R'] as const) {
+      const side = s === 'L' ? 1 : -1, arm = (s === 'R' && p.armR) || p.arm, leg = (s === 'R' && p.legR) || p.leg || LEGS, loose = arm === REST
+      const aim = (key: string, d: D, body: THREE.Quaternion, swing = 0) => {
+        const l = this.limbs[key + s]; v.set(d[0] * side, d[1], d[2]).normalize(); if (swing) v.applyAxisAngle(X, swing)
+        l.now.lerp(v, k).normalize()
+        const turn = body.clone().multiply(new THREE.Quaternion().setFromUnitVectors(l.dir, l.now)); this.set(l.bone.name, turn)
+      }
+      const cheer = this.hop ? Math.sin(t * 9 + side) * 0.12 : 0
+      aim('arm', arm[0], chest, (loose ? side * w * 0.42 : 0) + cheer + breathe); aim('fore', arm[1], chest, loose ? side * w * 0.5 - Math.abs(w) * 0.12 : cheer)
+      const flat = new THREE.Quaternion()
+      aim('thigh', leg[0], flat, -side * w * 0.46 - (this.hop ? jump * 0.8 : 0)); aim('shin', leg[1], flat, -side * w * 0.42 + (this.walking ? Math.max(0, -side * w2) * 0.85 : 0) + (this.hop ? jump * 1.6 : 0))
+      if (!p.leg) this.set(`foot${s}`, new THREE.Quaternion().setFromAxisAngle(X, this.walking ? -side * w * 0.3 + Math.max(0, -side * w2) * 0.4 : this.hop ? jump * 2.4 : 0))
+      else this.set(`foot${s}`, this.pose === 'floor' ? new THREE.Quaternion().setFromAxisAngle(X, 0.9) : flat)
     }
-    const n = this.now
-    n.y += ((p.y ?? 0) - n.y) * k; n.tilt += ((p.tilt ?? 0) - n.tilt) * k; n.body += ((p.body ?? 0) - n.body) * k; n.head += ((p.head ?? 0) - n.head) * k
-    this.tiltG.position.y = n.y + (this.walking ? Math.abs(w) * 0.025 : 0) + (this.hop ? Math.abs(Math.sin(t * 6.5)) * 0.17 * this.hop : 0)
-    this.tiltG.rotation.x = n.tilt
-    this.torso.rotation.x = n.body; this.torso.scale.y = 1 + breathe * 0.5
-    to(this.head.rotation, 'y', this.lookY); this.head.rotation.x = n.head + this.lookX + breathe; this.head.rotation.z = Math.sin(t * 0.8) * 0.025
-    const shut = this.face === 'sleep' || t % 3.7 < 0.11
-    this.eyes.forEach(e => { e.scale.y = shut ? 0.12 : this.face === 'wow' ? 1.25 : 1 })
-    this.brows.forEach((b, i) => { b.rotation.z = (i ? 1 : -1) * (this.face === 'sad' ? -0.38 : 0.08); b.position.y = this.face === 'wow' ? 0.325 : 0.298 })
-    for (const [f, m] of Object.entries(this.mouths)) m.visible = f === this.face
+    for (const f of this.fingers) f.b.quaternion.copy(f.q).multiply(q.setFromAxisAngle(f.axis, n.curl * f.k))
+    const blink = t % 4.1 < 0.13 ? 1 : 0, want: Record<string, number> = { smile: this.face === 'smile' ? 1.15 : this.face === 'wow' ? 0.35 : this.face === 'calm' ? 0.18 : 0, sad: this.face === 'sad' ? 0.9 : 0, wow: this.face === 'wow' ? 0.8 : /heer/.test(this.pose) ? 0.55 : 0, blink: this.face === 'sleep' ? 1 : blink }
+    for (const f in want) this.faces[f] += (want[f] - this.faces[f]) * (f === 'blink' ? 1 : 1 - Math.exp(-dt * 6))
+    for (const m of this.morphs) for (const f in want) { const i = m.morphTargetDictionary?.[f]; if (i !== undefined) m.morphTargetInfluences![i] = this.faces[f] }
+    // Hold things level with the world rather than with the wrist.
+    if (this.hand.children.some(o => o.visible)) { this.hand.parent!.getWorldQuaternion(q).invert(); this.root.getWorldQuaternion(this.hand.quaternion).premultiply(q) }
   }
+  dispose() { this.root.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) (m.material as THREE.Material).dispose() }) }
+}
+
+const makeProps = (): Record<Prop, THREE.Object3D> => {
+  const mesh = (g: THREE.BufferGeometry, m: THREE.Material, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); o.castShadow = true; return o }
+  const dark = std({ color: '#101114', roughness: 0.25, metalness: 0.4 }), metal = std({ color: '#d9b45a', roughness: 0.25, metalness: 1 }), china = std({ color: '#f3efe6', roughness: 0.25 })
+  const phone = new THREE.Group(); phone.add(mesh(new THREE.BoxGeometry(0.072, 0.15, 0.008), dark), mesh(new THREE.PlaneGeometry(0.066, 0.142), new THREE.MeshBasicMaterial({ color: '#dfe9ff', side: THREE.DoubleSide }), 0, 0, -0.0045)); phone.rotation.x = 0.65; phone.position.set(0.01, 0.05, -0.012)
+  const key = new THREE.Group(); key.add(mesh(new THREE.TorusGeometry(0.016, 0.0035, 8, 20), metal, 0, 0.02, 0), mesh(new THREE.BoxGeometry(0.007, 0.045, 0.0025), metal, 0, -0.018, 0), mesh(new THREE.BoxGeometry(0.014, 0.005, 0.0025), metal, 0.007, -0.034, 0), mesh(new THREE.BoxGeometry(0.012, 0.005, 0.0025), metal, 0.006, -0.026, 0)); key.position.set(0, 0.03, 0.055); key.rotation.x = -1.2; key.scale.setScalar(1.35)
+  const cup = new THREE.Group(); cup.add(mesh(new THREE.CylinderGeometry(0.04, 0.03, 0.065, 24), china), mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.002, 24), std({ color: '#3d1c0c', roughness: 0.2 }), 0, 0.031, 0), mesh(new THREE.TorusGeometry(0.018, 0.005, 8, 16), china, -0.046, 0, 0)); cup.position.set(0.03, 0.03, 0.03)
+  const flowers = new THREE.Group(); const leaf = std({ color: '#3d6b3a', roughness: 0.8 }); flowers.add(mesh(new THREE.CylinderGeometry(0.022, 0.012, 0.16, 10), leaf, 0, -0.02, 0))
+  const petal = new THREE.IcosahedronGeometry(0.03, 2); { const a = petal.attributes.position; for (let i = 0; i < a.count; i++) { v.fromBufferAttribute(a, i); v.multiplyScalar(1 + 0.16 * Math.sin(v.x * 260) * Math.sin(v.y * 240 + v.z * 250)); a.setXYZ(i, v.x, v.y, v.z) } petal.computeVertexNormals() }
+  const tints = ['#f3d9d6', '#fbf6ee', '#e3a7a4'].map(c => std({ color: c, roughness: 0.85 })); for (let i = 0; i < 14; i++) { const a = i * 2.4, r = 0.02 * Math.sqrt(i); flowers.add(mesh(petal, tints[i % 3], Math.cos(a) * r, 0.09 - r * 0.35, Math.sin(a) * r)) }
+  flowers.position.set(0, 0.06, 0.035); flowers.rotation.x = 0.25
+  return { phone, key, cup, flowers }
 }

@@ -1,215 +1,96 @@
 import * as THREE from 'three'
-import { ball, box, cyl, group, mat, mesh, rng, sign, text, type V3 } from './kit'
+import { estate, type Spec } from './hdb'
+import { clamp, mesh, sign, text, type V3 } from './kit'
+import { buildEstate, buildSite, nature } from './outdoor'
+import { loadRoom, outside, type Room } from './rooms'
+import type { Mood } from './sky'
 
 export type SetName = 'estate' | 'bedroom' | 'kopitiam' | 'living' | 'hub' | 'gallery' | 'site' | 'corridor' | 'flat'
-export interface SetPiece { root: THREE.Group; parts: Record<string, THREE.Object3D>; indoor: boolean; lit?: (on: number) => void }
+export interface SetPiece {
+  root: THREE.Group; parts: Record<string, THREE.Object3D>; indoor: boolean
+  lit?: (on: number) => void; wide?: (on: boolean) => void
+  /** Fetches the light for a time of day, then switches to it. Rooms only. */
+  load?: (m: Mood) => Promise<unknown>; mood?: (m: Mood) => void
+  room?: Room; furniture?: THREE.Group[]; asleep?: (on: boolean) => void; open?: (k: number) => void; furnish?: (n: number) => void
+}
+/** Turns a group about a point of its own instead of the middle of the room. */
+const pivot = (g: THREE.Group, at: V3) => { const p = new THREE.Group(); g.parent!.add(p); p.position.set(...at); g.position.set(-at[0], -at[1], -at[2]); p.add(g); return p }
+const base = (g: THREE.Object3D): V3 => { const b = new THREE.Box3().setFromObject(g); return [(b.min.x + b.max.x) / 2, b.min.y, (b.min.z + b.max.z) / 2] }
+const lightable = (o: THREE.Mesh, k = 1) => { const m = o.material as THREE.MeshStandardMaterial; o.material = new THREE.MeshBasicMaterial({ map: m.map, transparent: m.transparent, color: new THREE.Color(k, k, k) }); return o }
+/** A picture with its own light, such as a screen, a sign or a print on a well lit wall. */
+const print = (w: number, h: number, draw: (c: CanvasRenderingContext2D, W: number, H: number) => void, at: V3, k = 1, rot: V3 = [0, 0, 0]) => { const m = lightable(sign(w, h, draw, at, rot), k), mat = m.material as THREE.Material; mat.polygonOffset = true; mat.polygonOffsetFactor = -1; mat.polygonOffsetUnits = -8; return m }
 
-const WALLS = ['#f6c9c0', '#ffe6a8', '#cfdaff', '#ffd9b0'], TRIMS = ['#ef5b3f', '#22409a', '#6f86dd', '#e58a4b']
-
-/** An HDB slab block, 3 m a bay and 2.8 m a floor. */
-export const block = (o: { floors: number; bays: number; style: number; no?: string; seed: number }) => {
-  const { floors, bays } = o, W = bays * 3, F = 2.8, H = floors * F, D = 9, g = new THREE.Group()
-  const wall = WALLS[o.style], trim = TRIMS[o.style], r = rng(o.seed)
-  g.add(box(W, H, D, wall, [0, 3.4 + H / 2, 0], 0), box(W * 0.94, 3.4, D * 0.7, '#8f9cc9', [0, 1.7, -0.6], 0), box(W + 0.5, 0.9, D + 0.6, trim, [0, 3.4 + H + 0.45, 0], 0), box(4, 2.6, 4, wall, [W * 0.2, 3.4 + H + 2, 0], 0))
-  for (let i = 0; i <= bays; i++) g.add(box(0.5, 3.4, 0.5, '#fff', [-W / 2 + i * 3, 1.7, D / 2 - 0.3], 0))
-  const n = floors * bays, day = new THREE.MeshStandardMaterial({ color: '#fff', roughness: 0.4 }), win = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.7, 1.35), day, n)
-  const night = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.7, 1.35), new THREE.MeshBasicMaterial({ color: '#fff' }), n)
-  const parapet = new THREE.InstancedMesh(new THREE.BoxGeometry(W + 0.1, 0.95, 0.25), mat(trim), floors)
-  const m = new THREE.Matrix4(), c = new THREE.Color(), lamps: number[] = []
-  for (let f = 0; f < floors; f++) {
-    parapet.setMatrixAt(f, m.makeTranslation(0, 3.4 + f * F + 0.45, D / 2 + 0.55))
-    for (let b = 0; b < bays; b++) {
-      const i = f * bays + b
-      m.makeTranslation(-W / 2 + 1.5 + b * 3, 3.4 + f * F + 1.75, D / 2 + 0.03); win.setMatrixAt(i, m); night.setMatrixAt(i, m); lamps.push(r())
-      win.setColorAt(i, c.set(r() > 0.5 ? '#51669f' : '#6479b5'))
-    }
-    g.add(box(W + 0.1, 0.16, 1, '#fff', [0, 3.4 + f * F, D / 2 + 0.3], 0))
+const indoor = async (name: string, tags: Partial<Record<Mood, string>>, view?: { at: V3; w: number; h: number; ry?: number }, fixed?: Record<string, string>) => {
+  const room = await loadRoom(name, fixed), pick = (m: Mood) => tags[m] ?? Object.values(tags)[0], pics = new Map<Mood, THREE.Mesh>(); let pic: THREE.Mesh | undefined
+  const s: SetPiece = {
+    root: room.root, parts: {}, indoor: true, room,
+    load: async m => { await room.load(pick(m)); if (view && !pics.has(m)) { const o = await outside(view.w, view.h, m); o.position.set(...view.at); o.rotation.y = view.ry ?? 0; pics.set(m, o) } },
+    mood: m => { room.use(pick(m)); if (pic) room.root.remove(pic); pic = pics.get(m); if (pic) room.root.add(pic) },
   }
-  parapet.castShadow = parapet.receiveShadow = true
-  g.add(win, night, parapet)
-  if (o.no) for (const s of [1, -1]) g.add(sign(6, 4, text(o.no, null, trim, 0.8), [s * (W / 2 + 0.03), 3.4 + H - 4.5, 0], [0, (s * Math.PI) / 2, 0]))
-  if (o.no) g.add(sign(5, 3.4, text(o.no, wall, trim, 0.8), [-W / 2 + 3.2, 3.4 + H - 2.6, D / 2 + 0.72]))
-  const lit = (on: number) => {
-    lamps.forEach((l, i) => night.setColorAt(i, c.set(l < on ? (l * 97 % 1 > 0.3 ? '#ffd27a' : '#ffe9b8') : '#2a3a78')))
-    night.visible = on > 0; win.visible = on <= 0
-    if (night.instanceColor) night.instanceColor.needsUpdate = true
-  }
-  lit(0)
-  /** Where a window is, for zooming in: 0 to 1 up the block. */
-  const spot = (up: number): V3 => { const f = Math.min(floors - 1, Math.floor(up * floors)); return [-W / 2 + 1.5 + Math.floor(bays * 0.6) * 3, 3.4 + f * F + 1.75, D / 2 + 0.1] }
-  return { g, lit, spot, H: H + 3.4 }
+  return s
+}
+const abstract = (a: string, b: string, c: string) => (x: CanvasRenderingContext2D, W: number, H: number) => { const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, a); g.addColorStop(1, b); x.fillStyle = g; x.fillRect(0, 0, W, H); x.fillStyle = c; for (let i = 0; i < 4; i++) { x.globalAlpha = 0.35 + i * 0.13; x.beginPath(); x.moveTo(0, H * (0.5 + i * 0.12)); x.bezierCurveTo(W * 0.3, H * (0.3 + i * 0.16), W * 0.6, H * (0.75 + i * 0.05), W, H * (0.45 + i * 0.14)); x.lineTo(W, H); x.lineTo(0, H); x.fill() } x.globalAlpha = 1 }
+const food = (name: string, price: string, tone: string) => (x: CanvasRenderingContext2D, W: number, H: number) => {
+  x.fillStyle = '#fbf3df'; x.fillRect(0, 0, W, H); const g = x.createRadialGradient(W / 2, H * 0.36, 10, W / 2, H * 0.36, H * 0.3); g.addColorStop(0, tone); g.addColorStop(0.75, tone); g.addColorStop(0.78, '#fff'); g.addColorStop(1, '#e8e0d0'); x.fillStyle = g; x.beginPath(); x.arc(W / 2, H * 0.36, H * 0.28, 0, 7); x.fill()
+  x.fillStyle = '#7a1f16'; x.textAlign = 'center'; x.font = `700 ${H * 0.13}px Arial, sans-serif`; x.fillText(name, W / 2, H * 0.8); x.font = `${H * 0.11}px Arial, sans-serif`; x.fillText(price, W / 2, H * 0.93)
+}
+const plan = (title: string, rooms: number) => (c: CanvasRenderingContext2D, W: number, H: number) => {
+  c.fillStyle = '#f7f5ef'; c.fillRect(0, 0, W, H); c.fillStyle = '#2b3a44'; c.font = `700 ${W * 0.095}px Arial, sans-serif`; c.fillText(title, W * 0.09, H * 0.12); c.font = `${W * 0.045}px Arial, sans-serif`; c.fillStyle = '#74808a'; c.fillText(`${[0, 0, 0, 65, 90, 110][rooms]} sqm, about`, W * 0.09, H * 0.17)
+  const X = W * 0.1, Y = H * 0.25, w = W * 0.8, h = H * 0.6; c.strokeStyle = '#26323a'; c.lineWidth = 9; c.strokeRect(X, Y, w, h); c.lineWidth = 6; const n = rooms - 1
+  for (let i = 0; i < n; i++) { const a = X + (w / n) * i; c.fillStyle = ['#e9d9c3', '#d9e2da', '#dfe0ea', '#eadfd8'][i]; c.fillRect(a + 5, Y + 5, w / n - 10, h * 0.4); c.beginPath(); c.moveTo(a, Y); c.lineTo(a, Y + h * 0.42); c.lineTo(a + (w / n) * 0.65, Y + h * 0.42); c.stroke(); c.fillStyle = '#fff'; c.fillRect(a + w / n / 2 - 24, Y + 26, 48, 62) }
+  c.fillStyle = '#d6e3e8'; c.fillRect(X + 5, Y + h * 0.72, w * 0.32, h * 0.28 - 5); c.strokeRect(X, Y + h * 0.7, w * 0.33, h * 0.3); c.fillStyle = '#c2cdc0'; c.fillRect(X + w * 0.66, Y + h * 0.75, w * 0.34 - 5, h * 0.25 - 5); c.strokeRect(X + w * 0.66, Y + h * 0.74, w * 0.34, h * 0.26)
 }
 
-const tree = (at: V3, s = 1, seed = 1) => {
-  const r = rng(seed * 991), g = group(at, cyl(0.22, 0.34, 3, '#8a5a40', [0, 1.5, 0]))
-  for (let i = 0; i < 5; i++) g.add(ball(1.35 + r() * 0.5, i % 2 ? '#4d9a5d' : '#5fae66', [(r() - 0.5) * 2.4, 3.6 + r() * 1.5, (r() - 0.5) * 2.4], [1, 0.82, 1]))
-  g.scale.setScalar(s); return g
-}
-const plant = (at: V3, s = 1) => {
-  const g = group(at, cyl(0.15, 0.11, 0.24, '#c96b4c', [0, 0.12, 0]))
-  for (let i = 0; i < 9; i++) { const l = ball(0.17, i % 2 ? '#3f8f5a' : '#5fae66', [0, 0, 0], [0.32, 1, 0.13]); const a = i * 0.7; l.position.set(Math.cos(a) * 0.12, 0.38 + (i % 3) * 0.06, Math.sin(a) * 0.12); l.rotation.set(Math.sin(a) * 0.65, -a, -Math.cos(a) * 0.65); g.add(l) }
-  g.scale.setScalar(s); return g
-}
-const chair = (at: V3, ry = 0, color = '#ef5b3f') => {
-  const g = group(at, cyl(0.19, 0.2, 0.05, color, [0, 0.43, 0]))
-  for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) g.add(cyl(0.017, 0.022, 0.42, '#fff', [x * 0.12, 0.21, z * 0.12], [z * 0.12, 0, -x * 0.12]))
-  g.rotation.y = ry; return g
-}
-
-/** A room open towards the camera, with a real little town outside the window. */
-const room = (o: { w: number; d: number; h?: number; wall: string; side?: string; floor: string; tile?: boolean; window?: [number, number, number, number]; planks?: boolean }) => {
-  const h = o.h ?? 2.8, g = new THREE.Group(), T = 0.12, side = o.side ?? o.wall
-  g.add(box(o.w, 0.1, o.d, o.floor, [0, -0.05, 0], 0))
-  if (o.tile) { for (let i = 1; i < o.w / 0.6; i++) g.add(box(0.012, 0.004, o.d, '#c3ccec', [-o.w / 2 + i * 0.6, 0.002, 0], 0)); for (let i = 1; i < o.d / 0.6; i++) g.add(box(o.w, 0.004, 0.012, '#c3ccec', [0, 0.002, -o.d / 2 + i * 0.6], 0)) }
-  if (o.planks) for (let i = 1; i < o.d / 0.24; i++) g.add(box(o.w, 0.004, 0.01, '#94694a', [0, 0.002, -o.d / 2 + i * 0.24], 0))
-  g.add(box(T, h, o.d, side, [-o.w / 2 - T / 2, h / 2, 0], 0), box(T, h, o.d, side, [o.w / 2 + T / 2, h / 2, 0], 0))
-  const z = -o.d / 2 - T / 2, parts: Record<string, THREE.Object3D> = {}
-  if (o.window) {
-    const [x, y, w, wh] = o.window, l = -o.w / 2, r = o.w / 2
-    g.add(box(x - w / 2 - l, h, T, o.wall, [(l + x - w / 2) / 2, h / 2, z], 0), box(r - x - w / 2, h, T, o.wall, [(r + x + w / 2) / 2, h / 2, z], 0), box(w, y - wh / 2, T, o.wall, [x, (y - wh / 2) / 2, z], 0), box(w, h - y - wh / 2, T, o.wall, [x, (h + y + wh / 2) / 2, z], 0))
-    for (const s of [-1, 1]) g.add(box(0.07, wh + 0.14, 0.18, '#fff', [x + s * w / 2, y, z], 0.01), box(w + 0.14, 0.07, 0.18, '#fff', [x, y + s * wh / 2, z], 0.01))
-    g.add(box(0.045, wh, 0.06, '#fff', [x, y, z], 0))
-    const out = group([x, -24, -75]); parts.outside = out
-    const a = block({ floors: 12, bays: 8, style: 0, no: '318', seed: 5 }), b = block({ floors: 9, bays: 9, style: 1, no: '42B', seed: 9 }), c = block({ floors: 14, bays: 6, style: 2, seed: 12 })
-    a.g.position.set(-16, 0, 0); b.g.position.set(14, 0, -8); c.g.position.set(42, 0, -26); out.add(a.g, b.g, c.g); g.add(out)
-    ;(g as unknown as { lit: (n: number) => void }).lit = n => { a.lit(n); b.lit(n); c.lit(n) }
-  } else g.add(box(o.w, h, T, o.wall, [0, h / 2, z], 0))
-  // Seen from below only, and lets the sun through so rooms stay bright.
-  const ceiling = mesh(new THREE.PlaneGeometry(o.w, o.d + 3), '#f2f4fc', [0, h, 1.5], [Math.PI / 2, 0, 0]); ceiling.castShadow = ceiling.receiveShadow = false; g.add(ceiling)
-  g.add(box(o.w, 0.09, 0.03, '#fff', [0, 0.045, -o.d / 2 + 0.015], 0), box(0.03, 0.09, o.d, '#fff', [-o.w / 2 + 0.015, 0.045, 0], 0), box(0.03, 0.09, o.d, '#fff', [o.w / 2 - 0.015, 0.045, 0], 0))
-  return { g, parts, lit: (g as unknown as { lit?: (n: number) => void }).lit }
-}
-const picture = (at: V3, w: number, h: number, a: string, b: string, rot: V3 = [0, 0, 0]) => { const g = group(at, box(w + 0.08, h + 0.08, 0.04, '#fff'), box(w, h, 0.045, a, [0, 0, 0.004], 0), ball(h * 0.24, b, [w * 0.12, 0, 0.026], [1, 1, 0.06])); g.rotation.set(...rot); return g }
-const pendant = (at: V3) => group(at, cyl(0.008, 0.008, 0.6, '#33489c', [0, 0.45, 0]), cyl(0.07, 0.24, 0.18, '#ffc83d', [0, 0.1, 0]), ball(0.075, mat('#fff3cf', 1.5), [0, 0.02, 0]))
-const sofa = (at: V3, c = '#3f8f8a') => group(at, box(1.7, 0.3, 0.75, c, [0, 0.25, 0], 0.09), box(1.7, 0.5, 0.2, c, [0, 0.55, -0.3], 0.09), box(0.2, 0.42, 0.75, c, [-0.8, 0.4, 0], 0.08), box(0.2, 0.42, 0.75, c, [0.8, 0.4, 0], 0.08), box(0.4, 0.34, 0.13, '#ffc83d', [-0.45, 0.56, -0.12], 0.06, [-0.25, 0.1, 0.1]), box(0.4, 0.34, 0.13, '#f6c9c0', [0.4, 0.56, -0.12], 0.06, [-0.25, -0.1, 0]))
-const laptop = (at: V3, ry = 0) => { const g = group(at, box(0.36, 0.018, 0.25, '#c9d3f3', [0, 0.01, 0], 0.008)); const lid = group([0, 0.018, 0.125], box(0.36, 0.24, 0.014, '#33489c', [0, 0.12, 0], 0.006), box(0.33, 0.21, 0.004, mat('#dfe9ff', 0.8), [0, 0.12, -0.009], 0)); lid.rotation.x = 0.3; g.add(lid); g.rotation.y = ry; return g }
-
-const builders: Record<SetName, () => SetPiece> = {
-  estate: () => {
-    const root = new THREE.Group()
-    root.add(mesh(new THREE.CircleGeometry(420, 48), '#8fc58a', [0, -0.05, 0], [-Math.PI / 2, 0, 0]), box(260, 0.06, 11, '#69749c', [0, 0, 34], 0), box(9, 0.07, 80, '#e7dccb', [6, 0, -8], 0), box(150, 0.07, 5, '#e7dccb', [0, 0.01, 22], 0))
-    for (let i = -9; i < 10; i++) root.add(box(5, 0.02, 0.35, '#fff', [i * 12, 0.05, 34], 0))
-    const spec: [number, number, number, number, number, number, string?][] = [[-22, -6, 12, 9, 0, 0.12, '318'], [26, -10, 10, 11, 1, -0.1, '42B'], [2, -52, 16, 9, 2, 0, '105'], [-62, -34, 14, 8, 3, 0.35], [66, -42, 13, 9, 0, -0.3], [-40, -88, 18, 9, 1, 0.1], [44, -96, 20, 8, 2, -0.1], [-100, -80, 15, 10, 2, 0.3], [104, -84, 16, 10, 3, -0.35]]
-    const blocks = spec.map(([x, z, f, b, style, ry, no], i) => { const k = block({ floors: f, bays: b, style, no, seed: 31 + i * 7 }); k.g.position.set(x, 0, z); k.g.rotation.y = ry; root.add(k.g); return k })
-    const r = rng(77)
-    for (let i = 0; i < 26; i++) { const x = -78 + r() * 156, z = 12 + r() * 14; if (Math.abs(x - 6) > 7 && Math.abs(z - 22) > 4) root.add(tree([x, 0, z], 0.9 + r() * 0.7, i + 1)) }
-    for (let i = 0; i < 12; i++) root.add(tree([-70 + i * 13, 0, 44 + r() * 6], 1.1 + r() * 0.5, i + 40))
-    for (const [x, c, d] of [[-30, '#ef5b3f', 31], [12, '#ffc83d', 36.5], [38, '#fff', 31]] as const) root.add(group([x, 0, d], box(4.2, 1, 1.8, c, [0, 0.75, 0], 0.3), box(2.3, 0.8, 1.6, '#33489c', [-0.1, 1.5, 0], 0.3), ...[-1.3, 1.3].map(w => cyl(0.36, 0.36, 1.9, '#221c22', [w, 0.36, 0], [Math.PI / 2, 0, 0]))))
-    const glow = mesh(new THREE.PlaneGeometry(1.9, 1.5), new THREE.MeshBasicMaterial({ color: '#ffdf8a' })); glow.castShadow = false
-    const s = blocks[0].spot(0.62); glow.position.set(s[0], s[1], s[2] + 0.02); blocks[0].g.add(glow)
-    const arch = group([6, 0, 19.2], cyl(0.06, 0.06, 2.3, '#fff', [-1.15, 1.15, 0]), cyl(0.06, 0.06, 2.3, '#fff', [1.15, 1.15, 0]))
-    for (let i = 0; i <= 26; i++) { const a = (i / 26) * Math.PI; arch.add(ball(0.13 + (i % 3) * 0.03, ['#f6a9bb', '#fff', '#ef5b3f', '#5fae66'][i % 4], [Math.cos(a) * 1.15, 2.2 + Math.sin(a) * 0.5, (i % 2) * 0.08])) }
-    root.add(arch)
-    return { root, parts: { glow, arch, home: blocks[0].g }, indoor: false, lit: n => blocks.forEach(b => b.lit(n)) }
+const LEVELS = [0, 3, 5, 8]
+const builders: Record<SetName, (gl: THREE.WebGLRenderer) => Promise<SetPiece>> = {
+  estate: buildEstate, site: buildSite,
+  bedroom: async () => {
+    const s = await indoor('bedroom', { dawn: 'dawn_awake' }, { at: [1.6, 1.6, -7], w: 14, h: 8 }), r = s.room!; await r.load('dawn_sleep')
+    s.root.add(print(0.62, 0.36, abstract('#d9c4a4', '#8fa39a', '#46616b'), [-0.75, 1.65, -1.945], 0.42))
+    s.asleep = on => { r.groups.get('sleep')!.visible = on; r.groups.get('awake')!.visible = !on; r.use(on ? 'dawn_sleep' : 'dawn_awake') }; return s
   },
-  bedroom: () => {
-    const k = room({ w: 4.6, d: 4, wall: '#cfd9ff', side: '#c3cffb', floor: '#b98a63', planks: true, window: [1.05, 1.6, 1.5, 1.25] })
-    k.g.add(box(1.75, 0.3, 2.15, '#8f5a45', [-0.75, 0.2, -0.85], 0.05), box(1.68, 0.22, 2.08, '#fff', [-0.75, 0.42, -0.85], 0.09), box(1.85, 0.95, 0.1, '#8f5a45', [-0.75, 0.6, -1.93], 0.05), box(0.68, 0.14, 0.4, '#f6c9c0', [-1.13, 0.58, -1.6], 0.07), box(0.68, 0.14, 0.4, '#f6c9c0', [-0.37, 0.58, -1.6], 0.07))
-    const quilt = group([-0.75, 0.56, -0.45], box(1.76, 0.2, 1.36, '#22409a', [0, 0, 0], 0.09), box(1.77, 0.21, 0.2, '#fff', [0, 0.005, -0.62], 0.09)); for (const z of [-0.2, 0.15, 0.5]) quilt.add(box(1.775, 0.205, 0.05, '#4d69c9', [0, 0.003, z], 0.02))
-    k.g.add(quilt, box(0.42, 0.42, 0.4, '#8f5a45', [0.45, 0.21, -1.7], 0.03), cyl(0.05, 0.07, 0.14, '#fff', [0.45, 0.49, -1.7]), cyl(0.09, 0.15, 0.17, mat('#ffe2a0', 0.5), [0.45, 0.64, -1.7]), mesh(new THREE.CircleGeometry(0.85, 40), '#f6c9c0', [0.9, 0.006, 0.4], [-Math.PI / 2, 0, 0]), picture([-0.75, 1.75, -1.97], 0.9, 0.55, '#ffe6a8', '#ef5b3f'), box(0.6, 2, 1.2, '#fff', [1.98, 1, -0.4], 0.03), box(0.02, 0.4, 0.03, '#33489c', [1.67, 1, -0.45], 0), plant([1.75, 0, 0.9], 1.4))
-    return { root: k.g, parts: { ...k.parts, quilt }, indoor: true, lit: k.lit }
+  living: async () => {
+    const s = await indoor('living', { day: 'day', dawn: 'day', night: 'night', dusk: 'dusk', rain: 'rain' }, { at: [1.8, 1.6, -7.5], w: 15, h: 8.5 }); s.parts.fan = pivot(s.room!.groups.get('fan')!, [0, 2.13, 0.25])
+    s.root.add(print(0.72, 0.42, abstract('#e3cfae', '#a4654a', '#3e5a5e'), [-1.72, 1.64, -2.045], 0.4)); return s
   },
-  kopitiam: () => {
-    const k = room({ w: 7, d: 5, h: 3.2, wall: '#ffe6a8', side: '#ffdf97', floor: '#dfe5f7', tile: true })
-    k.g.add(box(4.4, 1, 0.7, '#fff', [0, 0.5, -1.95], 0.03), box(4.5, 0.06, 0.8, '#8f9cc9', [0, 1.02, -1.95], 0.02), box(5, 0.62, 0.16, '#ef5b3f', [0, 2.6, -2.35], 0.04), sign(4.6, 0.56, text('Kopi · Teh · Toast', '#ef5b3f', '#fff', 0.7), [0, 2.6, -2.26], [0, 0, 0], 0.25))
-    ;[['Kopi  1.40', -1.7], ['Teh  1.40', -0.57], ['Milo  1.80', 0.57], ['Toast  2.40', 1.7]].forEach(([t, x]) => k.g.add(sign(0.95, 0.5, text(t as string, '#fff', '#22409a', 0.42), [x as number, 1.92, -2.48], [0, 0, 0], 0.2)))
-    for (let i = 0; i < 7; i++) k.g.add(cyl(0.05, 0.04, 0.1, i % 2 ? '#fff' : '#f6c9c0', [-1.5 + i * 0.16, 1.1, -1.85])); k.g.add(cyl(0.13, 0.15, 0.32, '#aab4d6', [1.2, 1.21, -1.95]), cyl(0.13, 0.15, 0.4, '#aab4d6', [1.6, 1.25, -1.95]))
-    const table = (at: V3) => group(at, cyl(0.5, 0.5, 0.05, '#fff', [0, 0.7, 0]), cyl(0.05, 0.05, 0.68, '#33489c', [0, 0.34, 0]), cyl(0.26, 0.3, 0.05, '#33489c', [0, 0.025, 0]))
-    k.g.add(table([0, 0, 0.35]), chair([-0.72, 0, 0.35]), chair([0.72, 0, 0.35]), table([-2.35, 0, -0.75]), chair([-2.95, 0, -0.75], 0, '#ffc83d'), chair([-1.75, 0, -0.75], 0, '#ffc83d'), table([2.45, 0, -0.75]), chair([1.85, 0, -0.75], 0, '#ffc83d'), chair([3.05, 0, -0.75], 0, '#ffc83d'))
-    for (const x of [-0.22, 0.22]) k.g.add(group([x, 0.77, 0.4], cyl(0.055, 0.042, 0.09, '#fff'), cyl(0.048, 0.048, 0.006, '#5a2c18', [0, 0.042, 0]), cyl(0.085, 0.07, 0.012, '#fff', [0, -0.045, 0])))
-    k.g.add(cyl(0.13, 0.13, 0.015, '#f6c9c0', [0, 0.735, 0.2]), box(0.15, 0.035, 0.09, '#c98a4b', [0, 0.76, 0.2], 0.015))
-    const fan = group([0, 2.95, 0.3], cyl(0.09, 0.09, 0.12, '#fff')); for (let i = 0; i < 3; i++) { const b = group([0, 0, 0], box(0.75, 0.015, 0.14, '#fff', [0.45, 0, 0], 0.005)); b.rotation.y = (i * Math.PI * 2) / 3; fan.add(b) }
-    k.g.add(fan)
-    return { root: k.g, parts: { fan }, indoor: true }
+  kopitiam: async () => {
+    const s = await indoor('kopitiam', { day: 'day', dusk: 'dusk', rain: 'rain' }); s.parts.fan = pivot(s.room!.groups.get('fan')!, [0, 2.72, 0.3])
+    s.root.add(print(4.4, 0.5, text('KOPI  ·  TEH  ·  TOAST', null, '#fff3d6', 0.62), [0, 2.66, -2.224], 1.5))
+    ;([['Kopi', '$1.40', '#4a2614'], ['Teh', '$1.40', '#c58a52'], ['Milo', '$1.80', '#6b4028'], ['Kaya toast', '$2.40', '#b9772f'], ['Eggs', '$1.80', '#f0c24a']] as const).forEach(([n, p, c], i) => s.root.add(print(0.4, 0.38, food(n, p, c), [-1.85 + i * 0.92, 2.05, -2.428], 1.25))); return s
   },
-  living: () => {
-    const k = room({ w: 5.6, d: 4.2, wall: '#f6c9c0', side: '#f3beb3', floor: '#c49a74', planks: true, window: [1.2, 1.6, 1.8, 1.2] })
-    k.g.add(box(1.7, 0.06, 0.8, '#fff', [0, 0.73, 0.25], 0.025)); for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) k.g.add(cyl(0.025, 0.02, 0.7, '#8f5a45', [x * 0.76, 0.36, 0.25 + z * 0.32]))
-    k.g.add(chair([-0.38, 0, -0.35], 0, '#3f8f8a'), chair([0.38, 0, -0.35], 0, '#3f8f8a'), laptop([0, 0.76, 0.18]), cyl(0.04, 0.034, 0.09, '#ef5b3f', [0.55, 0.805, 0.3]), box(0.22, 0.012, 0.3, '#fff', [-0.6, 0.768, 0.28], 0, [0, 0.3, 0]), pendant([0, 2.1, 0.1]), sofa([-1.75, 0, -1.55]), box(0.9, 1.9, 0.3, '#fff', [2.3, 0.95, -1.85], 0.02), picture([-1.75, 1.75, -2.07], 1, 0.6, '#cfdaff', '#ffc83d'), picture([-0.55, 1.85, -2.07], 0.4, 0.5, '#ffe6a8', '#3f8f8a'), plant([-0.55, 0, -1.75], 1.5))
-    ;['#ef5b3f', '#22409a', '#ffc83d', '#3f8f8a', '#8f6bc9'].forEach((c, i) => k.g.add(box(0.07, 0.28, 0.2, c, [2 + i * 0.09, 1.6, -1.69], 0.005), box(0.07, 0.24, 0.2, c, [2.25 + i * 0.08, 1.05, -1.69], 0.005)))
-    return { root: k.g, parts: k.parts, indoor: true, lit: k.lit }
+  hub: async () => {
+    const s = await indoor('hub', { day: 'day' })
+    s.root.add(print(2.4, 0.4, text('Flat Booking', null, '#f4f1ea', 0.75), [-2.1, 2.68, -2.42], 0.9), print(1.3, 0.34, text('Now serving 0218', '#14181c', '#ffb648', 0.55), [2.3, 2.68, -2.42], 1.2))
+    s.root.add(print(1.54, 0.87, (c, W, H) => { c.fillStyle = '#eef2f4'; c.fillRect(0, 0, W, H); c.fillStyle = '#24343f'; c.font = '700 26px Arial, sans-serif'; c.fillText('Units left today', 22, 38); for (let y = 0; y < 6; y++) for (let x = 0; x < 12; x++) { const t = (x * 7 + y * 5) % 6 < 4; c.fillStyle = t ? '#c5ccd0' : '#4b9a6a'; c.fillRect(22 + x * 39.5, 56 + y * 37, 34, 31); if (!t) { c.fillStyle = '#fff'; c.fillRect(30 + x * 39.5, 69 + y * 37, 18, 4) } } }, [-1.75, 1.62, -2.372], 1.0))
+    s.root.add(print(0.84, 1.17, (c, W, H) => { abstract('#dbe7ec', '#e6c39c', '#6f8f86')(c, W, H); c.fillStyle = '#25343c'; c.font = '700 74px Arial, sans-serif'; c.fillText('A home', 40, 120); c.fillText('of our own', 40, 205) }, [0.45, 1.5, -2.38], 0.75)); return s
   },
-  hub: () => {
-    const k = room({ w: 7.4, d: 5, h: 3.2, wall: '#e2e8fb', side: '#d5ddf7', floor: '#f0f3fc', tile: true })
-    k.g.add(box(7.4, 0.6, 0.1, '#22409a', [0, 2.7, -2.4], 0), sign(2.2, 0.5, text('Flat booking', null, '#fff', 0.72), [-2.2, 2.7, -2.34]), box(1.6, 0.42, 0.1, '#0f1b4d', [2.4, 2.7, -2.32], 0.03), sign(1.5, 0.36, text('Now 0218', '#0f1b4d', '#ffc83d', 0.75), [2.4, 2.7, -2.26], [0, 0, 0], 0.8))
-    k.g.add(box(2.7, 0.72, 0.7, '#fff', [0, 0.36, 0.45], 0.03), box(2.8, 0.05, 0.85, '#ef5b3f', [0, 0.745, 0.45], 0.02), chair([-0.4, 0, -0.35], 0, '#33489c'), chair([0.4, 0, -0.35], 0, '#33489c'))
-    const units = sign(0.72, 0.44, (c, W, H) => { c.fillStyle = '#f7f9ff'; c.fillRect(0, 0, W, H); for (let y = 0; y < 6; y++) for (let x = 0; x < 10; x++) { c.fillStyle = (x * 7 + y * 5) % 6 < 4 ? '#ef5b3f' : '#7f98ee'; c.fillRect(14 + x * 49, 12 + y * 49, 41, 41) } }, [0, 0, 0.022], [0, 0, 0], 0.7)
-    const screen = group([-1.75, 1.75, -2.3], box(1.5, 0.94, 0.05, '#0f1b4d', [0, 0, 0], 0.02)); units.scale.setScalar(1.95); units.position.z = 0.04; screen.add(units); k.g.add(screen)
-    const paper = group([0.25, 0.78, 0.35], box(0.24, 0.012, 0.33, '#fff', [0, 0, 0], 0), box(0.16, 0.002, 0.012, '#8f9cc9', [0, 0.008, -0.09], 0), box(0.16, 0.002, 0.012, '#8f9cc9', [0, 0.008, -0.05], 0), box(0.1, 0.002, 0.012, '#22409a', [0.02, 0.008, 0.1], 0))
-    k.g.add(paper, plant([-3.2, 0, -2], 1.7), plant([3.2, 0, -2], 1.7)); for (let i = 0; i < 3; i++) k.g.add(chair([1.6 + i * 0.55, 0, -1.9], 0, '#ffc83d'))
-    k.g.add(sign(1, 1.3, (c, W, H) => { c.fillStyle = '#ffc83d'; c.fillRect(0, 0, W, H); c.fillStyle = '#22409a'; c.font = '800 88px "Gabarito Variable", sans-serif'; c.fillText('A home', 60, 150); c.fillText('of our', 60, 245); c.fillText('own', 60, 340) }, [0.35, 1.7, -2.42]))
-    return { root: k.g, parts: { paper }, indoor: true }
+  gallery: async gl => {
+    const s = await indoor('gallery', { day: 'day' })
+    const mini = await estate(gl, [{ x: 0.62, z: -0.28, floors: 10, bays: 8, accent: '#c98a63', second: '#8a4f3a', front: 'windows', seed: 41 }, { x: 1.35, z: -0.34, floors: 14, bays: 7, accent: '#7fa3b8', second: '#3f6480', front: 'windows', seed: 42 }, { x: 2.1, z: -0.24, floors: 11, bays: 8, accent: '#b9c4a0', second: '#6f8a62', front: 'corridor', seed: 43 }].map(b => ({ ...b, front: b.front as Spec['front'], y: 0.776, scale: 0.0235 }))); mini.lit(0); s.root.add(mini.root)
+    const n = await nature(), t: [number, number, number, number, number][] = []; for (let i = 0; i < 26; i++) t.push([0.2 + (i % 13) * 0.19 + (i % 3) * 0.02, i < 13 ? 0.2 + (i % 2) * 0.07 : 0.54 + (i % 2) * 0.04, 0.0125 + (i % 4) * 0.0025, i, 0.777]); s.root.add(n.plant('rain', t), n.cars([[0.7, 0.4, 0.024, 0, 0.779], [1.5, 0.44, 0.024, 3.14, 0.779], [2.2, 0.4, 0.024, 0, 0.779]], ['#e9e9e6', '#7a1c1f', '#26374f']))
+    s.root.add(print(3.2, 0.44, text('New launch showroom', null, '#f3efe6', 0.68), [1.9, 2.45, -2.43], 0.95)); [[-2.55, '3-room', 3], [-1.25, '4-room', 4], [0.05, '5-room', 5]].forEach(([x, l, k]) => s.root.add(print(1, 1.42, plan(l as string, k as number), [x as number, 1.5, -2.412], 0.85)))
+    s.root.add(print(1.8, 1.0, (c, W, H) => { abstract('#8fb7d6', '#dfe9ee', '#6d8f62')(c, W, H); for (let i = 0; i < 5; i++) { c.fillStyle = ['#e9ded0', '#dfe5e8', '#e6d3c3'][i % 3]; c.fillRect(40 + i * 92, 80 + (i % 2) * 30, 64, 200); c.fillStyle = '#6c7f8c'; for (let y = 0; y < 11; y++) for (let x = 0; x < 4; x++) c.fillRect(46 + i * 92 + x * 14, 90 + (i % 2) * 30 + y * 15, 9, 8) } }, [2.2, 1.5, -2.43], 1.05))
+    const unit = mesh(new THREE.PlaneGeometry(0.05, 0.036), new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffc24a').multiplyScalar(2.5) }), [1.36, 1.2, -0.21]); unit.castShadow = false; s.root.add(unit); s.parts.unit = unit; return s
   },
-  gallery: () => {
-    const k = room({ w: 7.4, d: 5, h: 3.2, wall: '#a9c8ff', side: '#9dbcf7', floor: '#eef1fc', tile: true })
-    k.g.add(sign(3.4, 0.6, text('New launch', null, '#fff', 0.8), [0, 2.6, -2.42]), box(2.5, 0.75, 1.3, '#fff', [1.35, 0.375, 0], 0.04), box(2.4, 0.05, 1.2, '#8fc58a', [1.35, 0.78, 0], 0.01))
-    ;([[0.55, -0.2, 9, 0], [1.3, -0.3, 13, 1], [2.1, -0.15, 10, 2]] as const).forEach(([x, z, f, s]) => { const b = block({ floors: f, bays: 6, style: s, seed: f }); b.g.scale.setScalar(0.031); b.g.position.set(x, 0.8, z); k.g.add(b.g) })
-    for (let i = 0; i < 9; i++) { const t = tree([0.35 + i * 0.25, 0.8, 0.35 + (i % 2) * 0.12], 0.036, i + 3); k.g.add(t) }
-    const plan = (x: number, c: string, t: string) => k.g.add(box(1, 1.35, 0.05, '#fff', [x, 1.45, -2.4], 0.02), sign(0.86, 0.24, text(t, c, '#fff', 0.7), [x, 1.93, -2.365]), box(0.7, 0.05, 0.02, '#33489c', [x, 1.7, -2.37], 0), box(0.7, 0.05, 0.02, '#33489c', [x, 1.05, -2.37], 0), box(0.05, 0.7, 0.02, '#33489c', [x - 0.33, 1.38, -2.37], 0), box(0.05, 0.7, 0.02, '#33489c', [x + 0.33, 1.38, -2.37], 0), box(0.4, 0.04, 0.02, '#33489c', [x - 0.13, 1.38, -2.37], 0))
-    plan(-2.5, '#3f8f8a', '3-room'); plan(-1.25, '#ef5b3f', '4-room'); plan(0, '#8f6bc9', '5-room'); k.g.add(plant([-3.3, 0, -1.9], 1.7))
-    const unit = mesh(new THREE.PlaneGeometry(0.075, 0.055), new THREE.MeshBasicMaterial({ color: '#ffd84a' }), [1.35, 1.2, -0.135]); unit.castShadow = false; k.g.add(unit)
-    return { root: k.g, parts: { unit }, indoor: true }
+  corridor: async () => {
+    const s = await indoor('corridor', { day: 'shut' }, { at: [0, 3.5, 22], w: 60, h: 34, ry: Math.PI }, { door: 'shut' }), r = s.room!; await r.load('day'); s.parts.door = pivot(r.groups.get('door')!, [-0.46, 0, -1.12])
+    s.root.add(print(0.22, 0.1, text('09-318', null, '#1d2429', 0.8), [0.72, 1.72, -1.032], 0.75))
+    const end = await outside(44, 25, 'day'); end.position.set(-24, 2, 6); end.rotation.y = Math.PI / 2; s.root.add(end)
+    s.open = k => { s.parts.door.rotation.y = k * 1.7; r.use('shut', 'day', Math.min(1, k * 1.6)) }; return s
   },
-  site: () => {
-    const root = new THREE.Group(), floors = 12, W = 24
-    root.add(mesh(new THREE.CircleGeometry(300, 40), '#d9a273', [0, -0.05, 0], [-Math.PI / 2, 0, 0]))
-    const built = block({ floors, bays: 8, style: 0, no: '7A', seed: 4 }); built.g.position.set(0, 0, -14)
-    const frame = group([0, 0, -14])
-    for (let f = 0; f <= floors; f++) {
-      const lv = new THREE.Group(); lv.add(box(W, 0.35, 9, '#aab4d6', [0, f ? 3.4 + (f - 1) * 2.8 + 2.8 : 3.4, 0], 0))
-      const pil = new THREE.InstancedMesh(new THREE.BoxGeometry(0.5, 1, 0.5), mat('#8f9cc9'), 18), m = new THREE.Matrix4(), h = f ? 2.8 : 3.4, y = f ? 3.4 + (f - 1) * 2.8 + 1.4 : 1.7
-      for (let i = 0; i < 18; i++) pil.setMatrixAt(i, m.makeScale(1, h, 1).setPosition(-W / 2 + 0.3 + (i % 9) * 2.92, y, i < 9 ? 4 : -4))
-      pil.castShadow = true; lv.add(pil); frame.add(lv)
+  flat: async () => {
+    const fixed: Record<string, string> = { boxes: '0' }; for (let i = 0; i < 8; i++) fixed[`i${i}`] = '8'
+    const s = await indoor('flat', { day: 'day0', dawn: 'day0', night: 'night0' }, { at: [0.6, 1.6, -7.5], w: 15, h: 8.5 }, fixed), r = s.room!, was = s.load!, set = s.mood!; let time = 'day'
+    s.load = async m => { const t = m === 'night' ? 'night' : 'day'; await Promise.all([was(m), ...LEVELS.map(l => r.load(t + l))]) }
+    s.mood = m => { time = m === 'night' ? 'night' : 'day'; set(m) }
+    const items = Array.from({ length: 8 }, (_, i) => { const g = r.groups.get(`i${i}`)!; return pivot(g, base(g)) }), y = items.map(i => i.position.y); s.parts.boxes = r.groups.get('boxes')!; s.parts.noodles = r.groups.get('noodles')!
+    const art = print(0.84, 0.5, abstract('#efe2c8', '#c98f6b', '#5b7a72'), [0, 0, 0], 0.62); art.position.set(-1.7, 1.65, -2.243); r.groups.get('i4')!.add(art)
+    s.furnish = n => {
+      items.forEach((o, i) => { const u = clamp(n - i), b = u < 1 ? 1 - Math.cos(u * Math.PI * 2) * Math.exp(-u * 5) : 1; o.visible = u > 0; o.scale.setScalar(Math.max(0.001, b)); o.position.y = y[i] + (1 - u) * 0.35 })
+      s.parts.boxes.visible = n < 8; const h = LEVELS.findIndex(l => l >= n), hi = Math.max(1, h), a = LEVELS[hi - 1], c = LEVELS[hi]; r.use(time + a, time + c, clamp((n - a) / (c - a))); r.pin(time)
     }
-    const mast = group([19, 0, -16], box(1.4, 58, 1.4, '#ffc83d', [0, 29, 0], 0)); for (let i = 0; i < 19; i++) mast.add(box(1.5, 0.2, 1.5, '#e0a51f', [0, 3 * i + 2, 0], 0))
-    const jib = group([0, 56, 0], box(38, 1, 1, '#ffc83d', [-13, 0, 0], 0), box(5, 2.2, 1.8, '#8f9cc9', [9, -0.4, 0], 0.1), box(2, 2.2, 2, '#fff', [0, -1.8, 1.2], 0.1)), hook = group([-20, 0, 0], box(0.12, 14, 0.12, '#33489c', [0, -7, 0], 0), box(5, 0.5, 2, '#aab4d6', [0, -14.2, 0], 0)); jib.add(hook); mast.add(jib)
-    root.add(built.g, frame, mast)
-    for (let i = -7; i < 8; i++) root.add(box(5.9, 2.4, 0.15, i % 2 ? '#fff' : '#22409a', [i * 6, 1.2, 0], 0))
-    root.add(sign(11, 2, text('Your future home', '#fff', '#22409a', 0.6), [-9, 1.25, 0.1]))
-    for (let i = 0; i < 4; i++) root.add(ball(2 + i * 0.4, '#c98a5e', [-26 + i * 14, 0, -4 - i], [1.6, 0.5, 1]))
-    root.add(box(90, 0.05, 7, '#e7dccb', [0, 0, 5], 0)); for (const [x, z, s] of [[-24, 9, 1.2], [17, 3.2, 0.9], [30, 8, 1.3], [-34, 4, 1]] as const) root.add(tree([x, 0, z], s, x + 50))
-    const back = [block({ floors: 14, bays: 8, style: 2, seed: 8 }), block({ floors: 11, bays: 9, style: 3, seed: 3 })]; back[0].g.position.set(-46, 0, -60); back[1].g.position.set(48, 0, -66); root.add(back[0].g, back[1].g)
-    return { root, parts: { built: built.g, frame, jib, hook, mast }, indoor: false, lit: n => { built.lit(n); back.forEach(b => b.lit(n)) } }
-  },
-  corridor: () => {
-    const root = new THREE.Group(), L = 13
-    root.add(box(L, 0.1, 2.4, '#d9cba8', [0, -0.05, 0.2], 0), box(L, 0.1, 3.4, '#fff', [0, 2.75, 0], 0), box(L, 0.95, 0.14, '#ef5b3f', [0, 0.47, 1.45], 0), box(L, 0.08, 0.24, '#fff', [0, 0.97, 1.45], 0.02))
-    const wallX = (a: number, b: number, y0 = 0, y1 = 2.7) => root.add(box(b - a, y1 - y0, 0.14, '#ffe6a8', [(a + b) / 2, (y0 + y1) / 2, -1.05], 0))
-    wallX(-L / 2, -0.5); wallX(0.5, L / 2); wallX(-0.5, 0.5, 2.15)
-    const door = group([-0.46, 0, -1.02], box(0.92, 2.12, 0.06, '#22409a', [0.46, 1.07, 0], 0.015), box(0.6, 0.6, 0.02, '#33489c', [0.46, 1.5, 0.035], 0.01), box(0.6, 0.7, 0.02, '#33489c', [0.46, 0.6, 0.035], 0.01), ball(0.035, '#ffc83d', [0.82, 1.02, 0.06]))
-    root.add(box(0.07, 2.2, 0.2, '#fff', [-0.52, 1.1, -1.03], 0), box(0.07, 2.2, 0.2, '#fff', [0.52, 1.1, -1.03], 0), box(1.1, 0.07, 0.2, '#fff', [0, 2.17, -1.03], 0), door)
-    root.add(sign(0.5, 0.2, text('#09-318', '#fff', '#22409a', 0.7), [0.85, 1.75, -0.97]), box(0.8, 0.02, 0.45, '#8f5a45', [0, 0.01, -0.7], 0.005))
-    // Behind the door
-    const light = mesh(new THREE.PlaneGeometry(3, 3), new THREE.MeshBasicMaterial({ color: '#fff3d0' }), [0, 1.3, -2.6]); light.castShadow = false
-    root.add(light, box(3, 0.1, 2, '#e9d5b5', [0, -0.05, -2], 0))
-    for (const x of [-3.6, 3.6]) { root.add(box(0.92, 2.12, 0.08, '#ef8f5e', [x, 1.06, -0.98], 0.01)); for (let i = 0; i < 6; i++) root.add(box(0.025, 2.05, 0.025, '#fff', [x - 0.38 + i * 0.152, 1.04, -0.9], 0)); for (const y of [0.4, 1.1, 1.8]) root.add(box(0.86, 0.03, 0.025, '#fff', [x, y, -0.9], 0)) }
-    for (const x of [-2.1, 2.1]) root.add(box(1.1, 0.9, 0.04, '#a9d4ff', [x, 1.55, -0.97], 0), box(1.2, 0.06, 0.08, '#fff', [x, 1.08, -0.95], 0), box(1.2, 0.06, 0.08, '#fff', [x, 2.02, -0.95], 0), box(0.04, 0.9, 0.06, '#fff', [x, 1.55, -0.95], 0))
-    root.add(plant([-1.2, 0, -0.75], 1.3), plant([1.35, 0, -0.75], 1.7), plant([2.7, 0, -0.75], 1.2), group([-2.6, 0, -0.65], box(0.7, 0.3, 0.25, '#8f5a45', [0, 0.2, 0], 0.01), box(0.12, 0.08, 0.24, '#fff', [-0.2, 0.39, 0], 0.03), box(0.12, 0.08, 0.24, '#ef5b3f', [0, 0.39, 0], 0.03)))
-    const out = group([0, -26, 90]), a = block({ floors: 13, bays: 9, style: 2, seed: 6 }); a.g.rotation.y = Math.PI; out.add(a.g); root.add(out)
-    return { root, parts: { door, light }, indoor: true, lit: a.lit }
-  },
-  flat: () => {
-    const k = room({ w: 5.8, d: 4.6, h: 3.3, wall: '#fbfcff', side: '#eef1fc', floor: '#d8bd98', planks: true, window: [0.3, 1.55, 2.3, 1.35] })
-    const items: THREE.Object3D[] = [
-      sofa([-1.75, 0, -1.3]), mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.015, 44), '#f6c9c0', [-0.55, 0.008, -0.2]), pendant([0.3, 2.1, 0.1]),
-      group([1.75, 0, -1.85], box(1.9, 0.86, 0.6, '#3f8f8a', [0, 0.43, 0], 0.02), box(1.94, 0.05, 0.64, '#fff', [0, 0.885, 0], 0.01), box(1.9, 0.55, 0.32, '#3f8f8a', [0, 1.95, -0.12], 0.02), cyl(0.1, 0.1, 0.14, '#ef5b3f', [0.4, 0.98, 0]), cyl(0.09, 0.07, 0.12, '#ffc83d', [-0.4, 0.97, 0])),
-      picture([-1.75, 1.75, -2.27], 1.05, 0.62, '#ffe6a8', '#ef5b3f'), plant([-2.6, 0, 0.1], 1.9), plant([-0.65, 0, -2], 1.6),
-      group([2.45, 0, 0.1], box(0.4, 1.5, 0.9, '#fff', [0, 0.75, 0], 0.02), box(0.1, 0.3, 0.5, '#ef5b3f', [-0.14, 1.65, 0], 0.02)),
-    ]
-    items.forEach(i => { i.userData.y = i.position.y; k.g.add(i) })
-    const boxes = group([1.9, 0, 0.7], box(0.55, 0.4, 0.45, '#cf9d68', [0, 0.2, 0], 0.01), box(0.45, 0.34, 0.4, '#c18e5a', [0.05, 0.57, 0], 0.01, [0, 0.3, 0]), box(0.56, 0.02, 0.08, '#f1dcbc', [0, 0.402, 0], 0))
-    const noodles = group([0, 0, 0.55], box(0.75, 0.2, 0.5, '#cf9d68', [0, 0.1, 0], 0.01)); for (const x of [-0.18, 0.18]) noodles.add(cyl(0.065, 0.05, 0.13, '#fff', [x, 0.265, 0]), cyl(0.066, 0.06, 0.05, '#ef5b3f', [x, 0.29, 0]))
-    noodles.visible = false; k.g.add(boxes, noodles)
-    const furniture = new THREE.Group(); furniture.userData.items = items
-    return { root: k.g, parts: { ...k.parts, furniture, boxes, noodles }, indoor: true, lit: k.lit }
+    return s
   },
 }
-const built = new Map<SetName, SetPiece>()
-export const getSet = (n: SetName) => { let s = built.get(n); if (!s) built.set(n, (s = builders[n]())); return s }
-
-/** Shows `n` pieces of furniture, the last one still dropping in. */
-export const furnish = (s: SetPiece, n: number) => {
-  const items = s.parts.furniture.userData.items as THREE.Object3D[]
-  items.forEach((o, i) => { const u = Math.max(0, Math.min(1, n - i)), b = u < 1 ? 1 - Math.cos(u * Math.PI * 2.5) * Math.exp(-u * 4) : 1; o.visible = u > 0; o.scale.setScalar(Math.max(0.001, b)); o.position.y = o.userData.y + (1 - u) * 0.5 })
-  s.parts.boxes.visible = n < items.length
-}
+const made = new Map<SetName, Promise<SetPiece>>()
+export const getSet = (gl: THREE.WebGLRenderer, n: SetName) => { let s = made.get(n); if (!s) { s = builders[n](gl); s.catch(() => made.delete(n)); made.set(n, s) } return s }

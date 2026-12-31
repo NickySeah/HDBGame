@@ -5,7 +5,7 @@ import { checklist, fit } from '../src/story/ending'
 import { choose, SCENES } from '../src/story'
 import { TERMS } from '../src/story/terms'
 
-const look = { skin: 0, hair: 0, top: 0 }
+const look = { body: 0 as const, skin: 0, hair: 0, top: 0 }
 const starts: Start[] = ['early', 'mid', 'high']
 const priorities: Priority[] = ['location', 'price', 'speed', 'parents']
 

@@ -5,7 +5,7 @@ import { choose, SCENES } from '../src/story'
 vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }) })
 const { film, filmFor, still } = await import('../src/three/films')
 
-const look = { skin: 0, hair: 0, top: 0 }
+const look = { body: 0 as const, skin: 0, hair: 0, top: 0 }
 const start = (seed: number): State => newGame({ names: ['Alex', 'Sam'], looks: [look, look], start: (['early', 'mid', 'high'] as const)[seed % 3], priority: 'price', parentsTown: 'yishun', seed })
 
 describe('cutscenes', () => {

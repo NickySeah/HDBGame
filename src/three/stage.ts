@@ -2,11 +2,14 @@ import * as THREE from 'three'
 import type { Look } from '../engine/state'
 import { clamp, ease, lerp, rng, type V3 } from './kit'
 import { Person, type Face, type PoseName, type Prop } from './person'
-import { furnish, getSet, type SetName, type SetPiece } from './sets'
+import { getSet, type SetName, type SetPiece } from './sets'
+import { AIR, Sky, type Mood } from './sky'
+import { quality as anisotropy } from './assets'
 
-export type Mood = 'dawn' | 'day' | 'dusk' | 'night' | 'rain'
 export interface Act { at: V3; face?: number; pose: PoseName; mood?: Face; carry?: Prop; to?: V3; hop?: number; look?: number; up?: number }
 export interface Shot {
+  /** Wedding clothes: a pale top for both. */
+  dressed?: boolean
   set: SetName; mood: Mood; secs: number
   /** Camera position and target, at the start and at the end. */
   cam: [V3, V3, V3, V3]
@@ -21,59 +24,84 @@ export interface Shot {
   cut?: boolean // no fade into this shot
 }
 
-const MOODS: Record<Mood, { top: string; low: string; sun: string; power: number; at: V3; sky: string; ground: string; hemi: number; lit: number; room: number }> = {
-  dawn: { top: '#6f8fe6', low: '#ffd3b0', sun: '#ffd0a0', power: 2.5, at: [-30, 26, 34], sky: '#dfe6ff', ground: '#c9a58f', hemi: 1.6, lit: 0.12, room: 5 },
-  day: { top: '#5f9cf5', low: '#d8ecff', sun: '#fff1d6', power: 2.9, at: [26, 46, 34], sky: '#e6f0ff', ground: '#c4b29c', hemi: 1.75, lit: 0, room: 5 },
-  dusk: { top: '#4a5cc4', low: '#ffb59c', sun: '#ffab7a', power: 2.4, at: [-36, 18, 26], sky: '#cfd0ff', ground: '#b08a8a', hemi: 1.35, lit: 0.45, room: 7 },
-  night: { top: '#101b52', low: '#3a4aa0', sun: '#a9bcff', power: 1.1, at: [-20, 40, 30], sky: '#8f9fe6', ground: '#54508a', hemi: 1.15, lit: 0.6, room: 11 },
-  rain: { top: '#5a6795', low: '#a4aecb', sun: '#cfd8f0', power: 1.1, at: [10, 40, 30], sky: '#c3cdea', ground: '#7f7a88', hemi: 1.55, lit: 0.3, room: 4 },
+/** The light on the people in a room: colour, strength, direction, and how bright the whole picture is. */
+const KEY: Record<string, [string, number, V3, number]> = {
+  bedroom: ['#ffdcbc', 1.7, [1.5, 1.7, 0.9], 1.12], 'living day': ['#fff2e2', 1.7, [1.6, 2, 0.9], 1.0], 'living night': ['#ffe2c0', 1.4, [0.3, 3, 0.9], 1.45], 'living dusk': ['#ffd0a8', 1.5, [1.7, 1.6, 0.9], 1.3], 'living rain': ['#d9e2ee', 1.1, [1.5, 2, 1], 1.35],
+  'kopitiam day': ['#fdf6ec', 1.5, [0.7, 2.4, 2.2], 1.15], 'kopitiam dusk': ['#ffd8b8', 1.3, [0.8, 2, 2.2], 1.45], 'kopitiam rain': ['#d6e0ec', 1, [0.5, 2.4, 2], 1.5], hub: ['#fff6ea', 1.2, [0.6, 3, 1.6], 0.86], gallery: ['#fff4e4', 1.2, [0.9, 3, 1.4], 0.82],
+  corridor: ['#fff0dc', 2.6, [1.1, 1.5, 1.8], 1.0], 'flat day': ['#fff3e2', 1.9, [0.9, 2.2, 1.2], 0.72], 'flat night': ['#ffe2c0', 1.4, [0.3, 3, 0.8], 1.65],
 }
+const TIER = { high: { ratio: 2, shadow: 2048, aniso: 8 }, mid: { ratio: 1.4, shadow: 1024, aniso: 4 }, low: { ratio: 0.85, shadow: 1024, aniso: 2 } }
+export type Quality = keyof typeof TIER
+const SAVED = 'firstkeys.graphics'
+export const quality = {
+  /** What the player picked, or 'auto'. */
+  get pick(): Quality | 'auto' { try { const v = localStorage.getItem(SAVED); if (v === 'high' || v === 'mid' || v === 'low') return v } catch { /* storage may be off */ } return 'auto' },
+  set pick(v: Quality | 'auto') { try { if (v === 'auto') localStorage.removeItem(SAVED); else localStorage.setItem(SAVED, v) } catch { /* fine */ } one?.tier(v === 'auto' ? guess() : v) },
+}
+const guess = (): Quality => { const n = navigator as { deviceMemory?: number; hardwareConcurrency?: number }; return (n.deviceMemory ?? 8) <= 3 ? 'low' : matchMedia('(pointer: coarse)').matches || (n.hardwareConcurrency ?? 8) <= 4 ? 'mid' : 'high' }
 
 export class Stage {
   canvas = document.createElement('canvas')
   private gl: THREE.WebGLRenderer; private scene = new THREE.Scene(); private cam = new THREE.PerspectiveCamera(40, 1, 0.05, 900)
-  private sun = new THREE.DirectionalLight(); private hemi = new THREE.HemisphereLight(); private lamp = new THREE.PointLight('#ffe3b8', 5, 14, 1.6)
-  private fill = new THREE.DirectionalLight('#ffeede', 0.7); private sky: THREE.Mesh; private people: [Person, Person] | null = null; private looksKey = ''
+  private sun = new THREE.DirectionalLight(); private sky: Sky; private people: [Person, Person] | null = null; private looksKey = ''; private cast: Promise<unknown> = Promise.resolve()
   private set: SetPiece | null = null; private rain: THREE.InstancedMesh; private conf: THREE.InstancedMesh; private confAt: { x: number; z: number; s: number; r: number }[] = []
-  private shots: Shot[] = []; private i = 0; private t = 0; private all = 0; private mode: 'off' | 'play' | 'hold' = 'off'
+  private sets = new Map<SetName, SetPiece>(); private envs = new Map<string, THREE.Texture>(); private q: Quality = 'high'; private off = new THREE.Vector3()
+  private shots: Shot[] = []; private i = 0; private t = 0; private all = 0; private mode: 'off' | 'play' | 'hold' = 'off'; private turn = 0; private ready = false; private seen = true
   private onShot?: (i: number) => void; private onEnd?: () => void
-  private last = 0; private raf = 0; private slow = 0; private frames = 0; private size = new ResizeObserver(() => this.resize())
+  private last = 0; private raf = 0; private frames = 0; private lag = 0; private beat = 0; private size = new ResizeObserver(() => this.resize()); private eye = new IntersectionObserver(e => { this.seen = e[e.length - 1].isIntersecting })
   /** One frame only, for people who asked for less motion. */
   frozen = false
 
   constructor() {
     this.gl = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' })
-    this.gl.toneMapping = THREE.NeutralToneMapping; this.gl.toneMappingExposure = 0.92
-    this.gl.shadowMap.enabled = true; this.gl.shadowMap.type = THREE.PCFShadowMap
-    this.sun.castShadow = true; this.sun.shadow.mapSize.set(2048, 2048); this.sun.shadow.normalBias = 0.03; this.sun.shadow.bias = -0.0004
-    this.lamp.castShadow = false
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(600, 24, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { a: { value: new THREE.Color() }, b: { value: new THREE.Color() } }, vertexShader: 'varying float h;void main(){h=normalize(position).y;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform vec3 a,b;varying float h;void main(){gl_FragColor=vec4(mix(b,a,smoothstep(-.02,.55,h)),1.);\n#include <colorspace_fragment>\n}' }))
-    this.rain = new THREE.InstancedMesh(new THREE.BoxGeometry(0.012, 0.5, 0.012), new THREE.MeshBasicMaterial({ color: '#dbe6ff', transparent: true, opacity: 0.55 }), 500)
-    this.conf = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.055, 0.08), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), 170)
-    const r = rng(9), c = new THREE.Color(), col = ['#ffc83d', '#ef5b3f', '#7f98ee', '#fff', '#3f8f8a', '#f6a9bb']
+    this.gl.toneMapping = THREE.ACESFilmicToneMapping
+    this.gl.shadowMap.enabled = true; this.gl.shadowMap.type = THREE.PCFShadowMap; this.gl.shadowMap.autoUpdate = false
+    this.sun.castShadow = true; this.sky = new Sky(this.gl)
+    this.rain = new THREE.InstancedMesh(new THREE.BoxGeometry(0.006, 0.42, 0.006), new THREE.MeshBasicMaterial({ color: '#dfe8f2', transparent: true, opacity: 0.34 }), 500)
+    this.conf = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.03, 0.045), new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.5 }), 170)
+    const r = rng(9), c = new THREE.Color(), col = ['#d9a441', '#b8432f', '#4f6fa8', '#f3efe6', '#3f7f74', '#d98f98']
     for (let i = 0; i < 500; i++) this.confAt.push({ x: r() - 0.5, z: r() - 0.5, s: r(), r: r() * 6 })
     for (let i = 0; i < 170; i++) this.conf.setColorAt(i, c.set(col[i % 6]))
     this.rain.frustumCulled = this.conf.frustumCulled = false
-    this.scene.add(this.sky, this.sun, this.sun.target, this.hemi, this.lamp, this.fill, this.fill.target, this.rain, this.conf)
+    this.scene.add(this.sun, this.sun.target, this.rain, this.conf)
     this.canvas.className = 'view3d'; this.canvas.setAttribute('aria-hidden', 'true')
+    this.tier(quality.pick === 'auto' ? guess() : quality.pick as Quality)
+  }
+  tier(q: Quality) {
+    this.q = q; const t = TIER[q]; anisotropy.max = t.aniso; this.sun.shadow.mapSize.set(t.shadow, t.shadow); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; this.gl.shadowMap.needsUpdate = true; this.resize()
   }
   setLooks(looks: [Look, Look]) {
     const k = JSON.stringify(looks); if (k === this.looksKey) return
-    this.people?.forEach(p => { this.scene.remove(p.root); p.root.traverse(o => (o as THREE.Mesh).geometry?.dispose()) }); this.looksKey = k
-    this.people = [new Person(looks[0]), new Person(looks[1])]; this.people.forEach(p => this.scene.add(p.root))
-    if (this.mode === 'hold') { this.enter(0); this.draw(0) }
+    this.looksKey = k
+    const next = this.cast = Promise.all([Person.make(looks[0]), Person.make(looks[1])]).then(p => {
+      if (this.looksKey !== k) { p.forEach(x => x.dispose()); return }
+      this.people?.forEach(x => { this.scene.remove(x.root); x.dispose() }); this.people = p; p.forEach(x => this.scene.add(x.root))
+      if (this.mode === 'hold' && this.ready) { this.enter(0); this.draw(0) }
+    }); next.catch(() => { this.looksKey = '' })
   }
-  mount(host: HTMLElement) { host.prepend(this.canvas); this.size.disconnect(); this.size.observe(host); this.resize() }
+  mount(host: HTMLElement) { host.prepend(this.canvas); this.size.disconnect(); this.size.observe(host); this.eye.disconnect(); this.eye.observe(host); this.seen = true; this.resize() }
   private resize() {
     const h = this.canvas.parentElement; if (!h?.clientWidth) return
-    this.gl.setPixelRatio(Math.min(devicePixelRatio, this.slow ? 1 : 2)); this.gl.setSize(h.clientWidth, h.clientHeight, false)
+    this.gl.setPixelRatio(Math.min(devicePixelRatio, TIER[this.q].ratio)); this.gl.setSize(h.clientWidth, h.clientHeight, false)
     this.cam.aspect = h.clientWidth / h.clientHeight
-    if (this.mode !== 'off') this.draw(0)
+    if (this.mode !== 'off' && this.ready) this.draw(0)
   }
-  play(shots: Shot[], onShot: (i: number) => void, onEnd: () => void) { this.begin(shots, 'play'); this.onShot = onShot; this.onEnd = onEnd; onShot(0) }
-  hold(shot: Shot) { this.onShot = this.onEnd = undefined; this.begin([shot], 'hold') }
-  stop() { this.mode = 'off'; cancelAnimationFrame(this.raf); this.raf = 0 }
-  private begin(shots: Shot[], mode: 'play' | 'hold') { this.shots = shots; this.mode = mode; this.enter(0); this.last = performance.now(); if (this.frozen) { this.draw(0); return } if (!this.raf) this.raf = requestAnimationFrame(this.loop) }
+  /** `onShot` is called once the first shot is on screen. `fail` is called when the 3D files cannot be fetched. */
+  play(shots: Shot[], onShot: (i: number) => void, onEnd: () => void, fail: () => void) { void this.begin(shots, 'play', fail); this.onShot = onShot; this.onEnd = onEnd }
+  hold(shot: Shot, fail: () => void) { this.onShot = this.onEnd = undefined; void this.begin([shot], 'hold', fail) }
+  stop() { this.mode = 'off'; this.turn++; cancelAnimationFrame(this.raf); this.raf = 0 }
+  /** Fetches what these shots need. */
+  async prepare(shots: Pick<Shot, 'set' | 'mood'>[]) {
+    for (const s of shots) { const p = await getSet(this.gl, s.set); this.sets.set(s.set, p); await p.load?.(s.mood) }
+  }
+  private async begin(shots: Shot[], mode: 'play' | 'hold', fail: () => void) {
+    const turn = ++this.turn; this.shots = shots; this.mode = mode; this.ready = false; this.canvas.style.opacity = '0'; cancelAnimationFrame(this.raf); this.raf = 0
+    try { await Promise.all([this.cast, this.prepare(shots)]); if (turn === this.turn) await this.cast } catch { if (turn === this.turn) { this.mode = 'off'; fail() } return }
+    if (turn !== this.turn || !this.people) return
+    try { this.enter(0) } catch { this.mode = 'off'; fail(); return }
+    this.ready = true; this.onShot?.(0); this.last = performance.now(); this.frames = this.lag = 0
+    this.draw(0); if (this.frozen) this.canvas.style.opacity = '1'; else this.raf = requestAnimationFrame(this.loop)
+  }
 
   private act(p: Person, a?: Partial<Act>, first = false) {
     p.root.visible = first ? !!a : p.root.visible; if (!a) return
@@ -84,37 +112,50 @@ export class Stage {
   }
   private enter(i: number) {
     this.i = i; this.t = 0
-    const s = this.shots[i], m = MOODS[s.mood], next = getSet(s.set)
+    const s = this.shots[i], next = this.sets.get(s.set)!, air = AIR[s.mood], [a, b] = this.people!, sun = this.sun, sh = sun.shadow, sc = sh.camera
     if (this.set !== next) { if (this.set) this.scene.remove(this.set.root); this.scene.add(next.root); this.set = next }
-    next.lit?.(m.lit)
     if (s.set === 'estate') { next.parts.arch.visible = false; next.parts.glow.visible = false; next.parts.glow.scale.setScalar(1) }
-    this.fill.intensity = next.indoor ? (s.mood === 'day' ? 0.5 : 1.15) : s.mood === 'day' ? 0.35 : 0.8
-    if (s.set === 'flat') { furnish(next, s.furniture ?? 0); next.parts.noodles.visible = false }
-    const u = (this.sky.material as THREE.ShaderMaterial).uniforms; u.a.value.set(m.top); u.b.value.set(m.low)
-    this.sun.color.set(m.sun); this.sun.intensity = m.power * (next.indoor ? 0.75 : 1); this.hemi.color.set(m.sky); this.hemi.groundColor.set(m.ground); this.hemi.intensity = m.hemi
-    const far = next.indoor ? 6 : 75, sc = this.sun.shadow.camera
-    this.sun.position.set(m.at[0] * (next.indoor ? 0.13 : 2.4), m.at[1] * (next.indoor ? 0.17 : 2.4), Math.abs(m.at[2]) * (next.indoor ? 0.2 : 2.4))
-    sc.left = sc.bottom = -far; sc.right = sc.top = far; sc.near = 0.5; sc.far = next.indoor ? 30 : 320; sc.updateProjectionMatrix()
-    this.sun.shadow.normalBias = next.indoor ? 0.02 : 0.25
-    this.lamp.intensity = next.indoor ? m.room : 0; this.lamp.position.set(0.3, 2.3, 0.9)
-    this.scene.fog = next.indoor ? null : new THREE.Fog(m.low, 110, 360)
+    next.mood?.(s.mood); next.lit?.(air.lit); if (s.set === 'flat') { next.furnish!(s.furniture ?? 0); next.parts.noodles.visible = false }
     this.rain.visible = s.fx === 'rain'; this.conf.visible = s.fx === 'confetti'
-    const [a, b] = this.people!
+    a.dress(s.dressed ? '#f3efe8' : null); b.dress(s.dressed ? '#f7f1ea' : null)
     this.act(a, s.a, true); this.act(b, s.b, true); a.walking = !!s.a?.to; b.walking = !!s.b?.to; a.snap(); b.snap(); s.tick?.(0, next, 0)
+    if (next.indoor) {
+      const [c, p, at, ex] = KEY[`${s.set} ${s.mood}`] ?? KEY[s.set] ?? KEY[`${s.set} day`]; sun.color.set(c); sun.intensity = p; this.off.set(...at); this.gl.toneMappingExposure = ex
+      const k = s.set + s.mood; let e = this.envs.get(k)
+      if (!e) { const hide = [a.root, b.root, this.rain, this.conf], was = hide.map(o => o.visible); hide.forEach(o => { o.visible = false }); this.scene.background = new THREE.Color('#8d8a84'); this.scene.environment = null; this.scene.fog = null; const tm = this.gl.toneMapping; this.gl.toneMapping = THREE.NoToneMapping; e = this.sky.room(this.scene, new THREE.Vector3(0, 1.25, 0.6)); this.gl.toneMapping = tm; hide.forEach((o, j) => { o.visible = was[j] }); this.envs.set(k, e) }
+      this.scene.environment = e; this.scene.environmentIntensity = 1; this.scene.background = null; this.gl.setClearColor('#8d8a84'); this.scene.fog = null
+    } else {
+      const k = this.sky.get(s.mood); this.scene.background = k.cube; this.scene.environment = k.env; this.scene.environmentIntensity = air.amb; this.gl.toneMappingExposure = air.exposure
+      sun.color.set(air.light); sun.intensity = air.power; this.off.set(...air.sun).normalize().multiplyScalar(200); this.scene.fog = new THREE.Fog(air.low, ...air.haze)
+    }
+    // Shadows are drawn once for wide views, and only around the people when they are in the picture.
+    const close = !!(s.a || s.b), far = next.indoor ? 1.9 : close ? 19 : 95; next.wide?.(!close)
+    sc.left = sc.bottom = -far; sc.right = sc.top = far; sc.near = next.indoor ? 0.1 : 1; sc.far = next.indoor ? 9 : 420; sc.updateProjectionMatrix()
+    sh.normalBias = next.indoor ? 0.012 : close ? 0.03 : 0.12; sh.bias = next.indoor ? -0.0009 : -0.0004; sh.radius = next.indoor ? 3 : 1.4
+    this.aim(); this.gl.shadowMap.needsUpdate = true
+  }
+  /** Points the light at the people, or at the middle of the estate. */
+  private aim() {
+    const s = this.shots[this.i], P = this.people!, on = P.filter(p => p.root.visible), t = this.sun.target.position
+    if (on.length) { t.set(0, 0, 0); on.forEach(p => t.add(p.root.position)); t.divideScalar(on.length); t.y = 0.85 } else t.set(...(s.set === 'site' ? [0, 12, -14] : [2, 10, 4]) as V3)
+    this.sun.position.copy(t).add(this.off); this.sun.target.updateMatrixWorld()
   }
   private loop = (now: number) => {
     this.raf = requestAnimationFrame(this.loop)
-    const raw = (now - this.last) / 1000; this.last = now
-    // Weak devices drop to a smaller picture without shadows.
-    if (raw < 1 && ++this.frames > 25 && !this.slow && this.frames % 40 === 0) { if (this.lag / 40 > 0.045) { this.slow = 1; this.gl.shadowMap.enabled = false; this.scene.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m) m.needsUpdate = true }); this.resize() } this.lag = 0 }
-    this.lag += raw
+    const raw = (now - this.last) / 1000
+    // A still picture needs only half the frames, and none while it is off screen.
+    if (this.mode === 'hold' && (raw < 0.03 || !this.seen)) { if (!this.seen) this.last = now; return }
+    this.last = now
+    if (raw < 0.5 && ++this.frames > 12 && this.mode === 'play') {
+      this.lag += raw
+      if (this.frames % 40 === 0) { const f = this.lag / 40; this.lag = 0; if (f > 0.03 && quality.pick === 'auto' && this.q !== 'low') { this.tier(this.q === 'high' ? 'mid' : 'low'); this.frames = 0 } }
+    }
     this.draw(Math.min(raw, 0.1))
   }
-  private lag = 0
   /** For checking a film frame by frame. */
-  seek(i: number, u: number) { cancelAnimationFrame(this.raf); this.raf = 0; this.enter(i); const n = 24; for (let k = 0; k < n; k++) this.step((this.shots[i].secs * u) / n); this.gl.render(this.scene, this.cam) }
+  seek(i: number, u: number) { cancelAnimationFrame(this.raf); this.raf = 0; this.enter(i); const n = 24; for (let k = 0; k < n; k++) this.step((this.shots[i].secs * u) / n); this.gl.shadowMap.needsUpdate = true; this.gl.info.reset(); this.gl.render(this.scene, this.cam); return { ...this.gl.info.render, ...this.gl.info.memory } }
   private draw(dt: number) {
-    if (this.mode === 'off' || !this.set) return
+    if (this.mode === 'off' || !this.set || !this.ready) return
     this.step(dt); this.gl.render(this.scene, this.cam)
     const s = this.shots[this.i]
     if (this.mode !== 'play') { this.canvas.style.opacity = '1'; return }
@@ -135,7 +176,6 @@ export class Stage {
     let f = (Math.atan(asp < 1.5 ? wide / asp : wide / 1.5) * 360) / Math.PI
     if (f > 62) { const want = Math.tan((f * Math.PI) / 360), have = Math.tan((62 * Math.PI) / 360), k = Math.min(1.45, want / have); f = 62; for (const j of [0, 1, 2]) pos[j] = look[j] + (pos[j] - look[j]) * k }
     this.cam.fov = f; this.cam.position.set(...pos); this.cam.lookAt(...look); this.cam.updateProjectionMatrix()
-    this.fill.position.set(pos[0], pos[1] - 0.4, pos[2]); this.fill.target.position.set(...look)
     const P = this.people!
     ;([[P[0], s.a, s.thenA], [P[1], s.b, s.thenB]] as const).forEach(([p, a, then]) => {
       if (!a) return
@@ -144,6 +184,7 @@ export class Stage {
       p.update(dt)
     })
     s.tick?.(u, set, this.all)
+    if (s.a || s.b) { this.aim(); if (this.q === 'high' || set.indoor || ++this.beat % 2) this.gl.shadowMap.needsUpdate = true }
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), eu = new THREE.Euler(), v = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1)
     if (this.rain.visible) { for (let i = 0; i < 500; i++) { const c = this.confAt[i]; m.makeTranslation(look[0] + c.x * 9, ((c.s * 9 - this.all * 9) % 9 + 9) % 9 - 1 + look[1] - 2, look[2] + c.z * 9 + 0.5); this.rain.setMatrixAt(i, m) } this.rain.instanceMatrix.needsUpdate = true }
     if (this.conf.visible) { for (let i = 0; i < 170; i++) { const c = this.confAt[i], y = 3.1 - ((c.s * 3.4 + this.t * (0.75 + c.s * 0.35)) % 3.4); q.setFromEuler(eu.set(this.all * 3 + c.r, c.r * 2, this.all * 2 + c.r)); m.compose(v.set(look[0] + c.x * 3.6 + Math.sin(this.all * 2 + c.r) * 0.1, y, look[2] + c.z * 2.6 + 0.3), q, one); this.conf.setMatrixAt(i, m) } this.conf.instanceMatrix.needsUpdate = true }

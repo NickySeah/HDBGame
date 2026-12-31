@@ -3,7 +3,7 @@ import { ballotChances, ballotOdds } from '../src/engine/ballot'
 import { enhancedGrant, instalment, legalFee, maxLoan, stampDuty } from '../src/engine/money'
 import { advance, hfeValid, applyHfe, newGame, nextLaunch, pay, type State } from '../src/engine/state'
 
-const look = { skin: 0, hair: 0, top: 0 }
+const look = { body: 0 as const, skin: 0, hair: 0, top: 0 }
 const game = (over: Partial<State> = {}): State => ({
   ...newGame({ names: ['A', 'B'], looks: [look, look], start: 'early', priority: 'price', parentsTown: 'yishun', seed: 1 }), ...over,
 })

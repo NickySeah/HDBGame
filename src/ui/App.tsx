@@ -11,9 +11,9 @@ import { HAIR, SKINS, TOPS } from './palette'
 import { load, save } from './save'
 import { coverShot, film, filmFor, setupShot, still } from '../three/films'
 import type { Shot } from '../three/stage'
-import { canPlayFilms, Cinema, View } from './View'
+import { canPlayFilms, Cinema, GraphicsPick, View, warm } from './View'
 
-const DEFAULT_LOOKS: [Look, Look] = [{ skin: 1, hair: 0, top: 0 }, { skin: 0, hair: 1, top: 1 }]
+const DEFAULT_LOOKS: [Look, Look] = [{ body: 0, skin: 1, hair: 0, top: 0 }, { body: 1, skin: 0, hair: 1, top: 1 }]
 
 export const App = () => {
   const [game, setGame] = useState<State | null>(load)
@@ -32,6 +32,7 @@ export const App = () => {
         {game && <button className="go" onClick={() => setResumed(false)}>Continue as {game.names[0]} and {game.names[1]}</button>}
         <button className={game ? 'plain' : 'go'} onClick={() => setSetup(true)}>{game ? 'Start a new couple' : 'Start'}</button>
         <p className="small">About 10 minutes. No sign-up. A learning game, not advice. Rules checked on {CHECKED}. Launches after February 2027 are made up from November 2026’s flats.</p>
+        <GraphicsPick />
       </div>
     </main>
   )
@@ -40,11 +41,12 @@ export const App = () => {
 const PRIORITIES: [Priority, string, string][] = [
   ['location', 'Location', 'Close to everything'], ['price', 'Price', 'Leave room to breathe'], ['speed', 'Speed', 'A home soon'], ['parents', 'Near parents', 'Dinner downstairs'],
 ]
-const HAIR_NAMES = ['Short', 'Long', 'Curly', 'Bun']
+const HAIR_NAMES = ['Short', 'Long', 'Wavy', 'Tied back'], BODY_NAMES = ['Man', 'Woman']
 
 const Setup = ({ start }: { start: (s: State) => void }) => {
   const [names, setNames] = useState<[string, string]>(['', ''])
   const [looks, setLooks] = useState(DEFAULT_LOOKS)
+  useEffect(warm, [])
   const [begin, setBegin] = useState<Start>('early')
   const [priority, setPriority] = useState<Priority>('location')
   const [town, setTown] = useState<TownId>('yishun')
@@ -63,6 +65,7 @@ const Setup = ({ start }: { start: (s: State) => void }) => {
               <div>
                 <label htmlFor={`name${i}`}>Name</label>
                 <input id={`name${i}`} value={names[i]} maxLength={14} placeholder={i ? 'Sam' : 'Alex'} autoComplete="off" onChange={e => setNames(n => (i ? [n[0], e.target.value] : [e.target.value, n[1]]))} />
+                <Swatches label="Body" n={2} color={() => ''} names={BODY_NAMES} value={looks[i].body} set={body => look(i, { body: body as 0 | 1 })} />
                 <Swatches label="Skin" n={4} color={k => SKINS[k]} value={looks[i].skin} set={skin => look(i, { skin })} />
                 <Swatches label="Hair" n={4} color={k => HAIR[k]} names={HAIR_NAMES} value={looks[i].hair} set={hair => look(i, { hair })} />
                 <Swatches label="Top" n={5} color={k => TOPS[k]} value={looks[i].top} set={top => look(i, { top })} />
@@ -156,7 +159,7 @@ const Play = ({ fresh, game, update, quit }: { fresh: boolean; game: State; upda
         </section>
       </div>
       <footer>
-        {leaving ? <><span>Leave this couple? Their story will be lost.</span><button onClick={quit}>Leave</button><button onClick={() => setLeaving(false)}>Stay</button></> : <><span>Rules checked on {CHECKED}. A learning game, not advice.</span><button onClick={() => setLeaving(true)}>Start over</button></>}
+        {leaving ? <><span>Leave this couple? Their story will be lost.</span><button onClick={quit}>Leave</button><button onClick={() => setLeaving(false)}>Stay</button></> : <><span>Rules checked on {CHECKED}. A learning game, not advice.</span><GraphicsPick /><button onClick={() => setLeaving(true)}>Start over</button></>}
       </footer>
     </main>
   )
