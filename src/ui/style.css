@@ -8,6 +8,7 @@ p { margin: 0 0 12px; max-width: 62ch }
 button, input, select { font: inherit; color: inherit }
 button { cursor: pointer }
 :focus-visible { outline: 3px solid var(--red); outline-offset: 2px }
+h1:focus-visible { outline: none }
 a { color: var(--blue) }
 .art { display: block; width: 100%; height: 100% }
 .small { font-size: 14px; color: var(--mute); margin: 16px 0 0 }
@@ -17,8 +18,18 @@ a { color: var(--blue) }
 .plain { background: var(--soft); font-size: 16px }
 
 .cover { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: minmax(260px, 1fr) auto; }
+.view { position: relative; overflow: hidden; background: var(--deep) }
+.view3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block }
+.cinema { position: fixed; inset: 0; background: #0a1238; display: grid; grid-template-rows: 1fr auto; z-index: 5 }
+.screen { position: relative; overflow: hidden }
+.caption { margin: 0; max-width: none; min-height: 116px; padding: 20px 110px 24px 24px; color: #fff; font: 600 clamp(20px, 2.6vw, 30px)/1.25 'Gabarito Variable', system-ui, sans-serif; text-wrap: balance }
+.caption b { display: block; font: 600 15px/1.4 'Figtree Variable', system-ui, sans-serif; color: var(--sun) }
+.cinema button { position: absolute; right: 16px; bottom: 34px; min-height: 48px; min-width: 76px; border: 2px solid #8fa3ea; border-radius: 10px; background: none; color: #fff; font-weight: 600 }
+.cinema button:hover { background: #fff; color: var(--ink) }
+.cinema button:focus-visible { outline-color: var(--sun) }
+
 .cover svg.art { height: 100%; max-height: calc(100vh - 300px); min-height: 260px }
-.cover .art { grid-row: 1; min-height: 0 }
+.cover .art, .cover .view { grid-row: 1; min-height: 0 }
 .cover .panel { grid-row: 2; position: relative; background: #fff; padding: 28px max(20px, calc(50vw - 330px)) 32px }
 .cover h1 { font-size: clamp(44px, 9vw, 76px) }
 .cover p:first-of-type { font-size: 19px }
@@ -26,10 +37,10 @@ a { color: var(--blue) }
 .setup { background: #fff; min-height: 100vh; padding: 32px max(16px, calc(50vw - 480px)) 48px }
 fieldset { border: 0; padding: 0; margin: 0 0 28px }
 legend { font-size: 21px; font-weight: 600; padding: 0; margin-bottom: 10px }
+.setup .view, .pair { height: clamp(200px, 32vh, 320px); border-radius: 14px; margin: 0 0 20px; position: sticky; top: 8px; z-index: 1 }
+.pair { display: flex; justify-content: center; background: var(--pink) }
+.pair svg { height: 100% }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 0 20px }
-.who { display: grid; grid-template-columns: 120px 1fr; gap: 0 16px; align-items: end }
-.who legend { grid-column: 1 / -1 }
-.who svg { background: var(--pink); border-radius: 12px; width: 100%; display: block; align-self: stretch; height: 100% }
 label { font-weight: 600 }
 input:not([type=radio], [type=checkbox]), select { width: 100%; min-height: 46px; padding: 8px 12px; border: 2px solid #b9c4ee; border-radius: 10px; background: #fff; display: block; margin: 4px 0 8px }
 .swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 2px }
@@ -56,7 +67,7 @@ dt { font-size: 13px; line-height: 1.2; color: #c9d3ff }
 dd { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums }
 .stage { flex: 1; display: grid; background: #fff; grid-template-columns: minmax(0, 1fr) }
 .picture { position: relative; height: 34vh; min-height: 210px; overflow: hidden }
-.picture .art { position: absolute; inset: 0 }
+.picture .art, .picture .view { position: absolute; inset: 0 }
 .floors { position: absolute; left: 12px; bottom: 12px; margin: 0; padding: 6px; list-style: none; display: flex; gap: 5px; background: var(--deep); border-radius: 6px }
 .floors li { width: 16px; height: 12px; background: #3f56ab }
 .floors .lit { background: var(--sun) }
@@ -83,7 +94,7 @@ footer button { background: none; border: 0; color: #fff; text-decoration: under
 
 .ending { max-width: 1240px; margin: auto }
 .top { display: grid; background: #fff }
-.top .art { height: 34vh; min-height: 230px }
+.top .art, .top .view { height: 34vh; min-height: 230px }
 .top .panel { padding: 26px 20px }
 .columns { display: grid; background: var(--soft) }
 .columns section { padding: 28px 20px }
@@ -107,7 +118,7 @@ footer button { background: none; border: 0; color: #fff; text-decoration: under
   .picture { height: auto; min-height: 560px }
   .stage section { padding: 40px }
   .top { grid-template-columns: 1fr 1fr }
-  .top .art { height: 100%; min-height: 460px }
+  .top .art, .top .view { height: 100%; min-height: 460px }
   .top .panel { padding: 40px }
   .columns { grid-template-columns: 1.3fr 1fr }
   .columns section { padding: 40px }
@@ -116,7 +127,6 @@ footer button { background: none; border: 0; color: #fff; text-decoration: under
   .play header { padding: 10px 14px }
   .date { font-size: 18px }
   dd { font-size: 16px }
-  .who { grid-template-columns: 92px 1fr }
 }
 @media (prefers-reduced-motion: no-preference) {
   .stage section > * { animation: in .3s ease-out both }
@@ -124,6 +134,6 @@ footer button { background: none; border: 0; color: #fff; text-decoration: under
 }
 @media print {
   body { background: #fff }
-  .top .art, .columns section:last-child, .row, footer { display: none }
+  .top .art, .top .view, .columns section:last-child, .row, footer { display: none }
   .list { background: none }
 }

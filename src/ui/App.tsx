@@ -6,8 +6,12 @@ import { CHAPTERS, choose, SCENES } from '../story'
 import { checklist, fit, FIT_WORDS, summary } from '../story/ending'
 import { TERMS, type TermId } from '../story/terms'
 import type { Outcome, Place } from '../story/types'
-import { Art, Cover, HAIR, Person, SKINS, TOPS } from './Art'
+import { Art, Cover, Person } from './Art'
+import { HAIR, SKINS, TOPS } from './palette'
 import { load, save } from './save'
+import { coverShot, film, filmFor, setupShot, still } from '../three/films'
+import type { Shot } from '../three/stage'
+import { canPlayFilms, Cinema, View } from './View'
 
 const DEFAULT_LOOKS: [Look, Look] = [{ skin: 1, hair: 0, top: 0 }, { skin: 0, hair: 1, top: 1 }]
 
@@ -15,12 +19,13 @@ export const App = () => {
   const [game, setGame] = useState<State | null>(load)
   const [resumed, setResumed] = useState(game !== null)
   const [setup, setSetup] = useState(false)
+  const [fresh, setFresh] = useState(false)
   const update = (s: State | null) => { setGame(s); save(s) }
-  if (game && !resumed) return <Play key={game.seed} game={game} update={update} quit={() => { update(null); setSetup(false) }} />
-  if (setup) return <Setup start={s => { setResumed(false); update(s) }} />
+  if (game && !resumed) return <Play fresh={fresh} game={game} update={update} quit={() => { update(null); setSetup(false) }} />
+  if (setup) return <Setup start={s => { setResumed(false); setFresh(true); update(s) }} />
   return (
     <main className="cover">
-      <Cover looks={game?.looks ?? DEFAULT_LOOKS} />
+      <View id="cover" shot={coverShot} looks={game?.looks ?? DEFAULT_LOOKS}><Cover looks={game?.looks ?? DEFAULT_LOOKS} /></View>
       <div className="panel">
         <h1>First keys</h1>
         <p>Your friend just got a BTO. You have no idea how any of it works. Live through it once here, before you do it for real.</p>
@@ -47,12 +52,14 @@ const Setup = ({ start }: { start: (s: State) => void }) => {
   return (
     <main className="setup">
       <h1>Who is buying a home?</h1>
+      <View id="setup" shot={setupShot} looks={looks}>
+        <div className="pair">{looks.map((l, i) => <svg key={i} viewBox="-90 -235 180 300" aria-hidden="true"><Person look={l} /></svg>)}</div>
+      </View>
       <form onSubmit={e => { e.preventDefault(); start(newGame({ names, looks, start: begin, priority, parentsTown: town, seed: Math.floor(Math.random() * 2 ** 31) })) }}>
         <div className="two">
           {([0, 1] as const).map(i => (
             <fieldset key={i} className="who">
               <legend>{i ? 'Your partner' : 'You'}</legend>
-              <svg viewBox="-90 -235 180 300" aria-hidden="true"><Person look={looks[i]} /></svg>
               <div>
                 <label htmlFor={`name${i}`}>Name</label>
                 <input id={`name${i}`} value={names[i]} maxLength={14} placeholder={i ? 'Sam' : 'Alex'} autoComplete="off" onChange={e => setNames(n => (i ? [n[0], e.target.value] : [e.target.value, n[1]]))} />
@@ -86,8 +93,9 @@ const Swatches = ({ label, n, color, names, value, set }: { label: string; n: nu
   </div>
 )
 
-const Play = ({ game, update, quit }: { game: State; update: (s: State) => void; quit: () => void }) => {
-  const [out, setOut] = useState<{ o: Outcome; place: Place; chapter: number; title: string } | null>(null)
+const Play = ({ fresh, game, update, quit }: { fresh: boolean; game: State; update: (s: State) => void; quit: () => void }) => {
+  const [out, setOut] = useState<{ o: Outcome; place: Place; scene: string; chapter: number; title: string } | null>(null)
+  const [reel, setReel] = useState<Shot[] | null>(() => (fresh && canPlayFilms() ? film('opening', game) : null))
   const [term, setTerm] = useState<TermId | null>(null)
   const [leaving, setLeaving] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -101,8 +109,9 @@ const Play = ({ game, update, quit }: { game: State; update: (s: State) => void;
     lock.current = true
     const t = setTimeout(() => { lock.current = false }, 250)
     return () => clearTimeout(t)
-  }, [view])
+  }, [view, reel])
 
+  if (reel) return <Cinema shots={reel} looks={game.looks} done={() => setReel(null)} />
   if (game.scene === 'ending' && !out) return <Ending s={game} again={quit} />
   const tap = (i: number) => {
     if (lock.current) return
@@ -110,7 +119,9 @@ const Play = ({ game, update, quit }: { game: State; update: (s: State) => void;
     if (r.state === game) return
     setTerm(null)
     update(r.state)
-    if (r.outcome.say || r.outcome.lesson || r.outcome.bill) setOut({ o: r.outcome, place: scene.place, chapter: scene.chapter, title: scene.title })
+    const next = filmFor(game.scene, r.outcome, r.state)
+    if (next && canPlayFilms()) setReel(film(next, r.state))
+    if (r.outcome.say || r.outcome.lesson || r.outcome.bill) setOut({ o: r.outcome, place: scene.place, scene: game.scene, chapter: scene.chapter, title: scene.title })
   }
   const place = out?.place ?? scene.place, chapter = out?.chapter ?? scene.chapter
   return (
@@ -120,7 +131,7 @@ const Play = ({ game, update, quit }: { game: State; update: (s: State) => void;
         <dl><div><dt>Cash</dt><dd>{money(game.cash)}</dd></div><div><dt>CPF</dt><dd>{money(game.cpf)}</dd></div><div><dt>Us</dt><dd>{bondWord(game.bond)}</dd></div></dl>
       </header>
       <div className="stage">
-        <div className="picture"><Art place={place} looks={game.looks} />
+        <div className="picture"><View id={`${place}-${out?.scene ?? game.scene}`} shot={still(place, game, out?.scene ?? game.scene)} looks={game.looks}><Art place={place} looks={game.looks} /></View>
           <ol className="floors" aria-label={`Chapter ${chapter} of 9: ${CHAPTERS[chapter - 1]}`}>{CHAPTERS.map((c, i) => <li key={c} className={i < chapter ? 'lit' : ''} />)}</ol>
         </div>
         <section>
@@ -163,7 +174,7 @@ const Ending = ({ s, again }: { s: State; again: () => void }) => {
   return (
     <main className="ending">
       <div className="top">
-        <Art place={s.apart ? 'kopitiam' : 'home'} looks={s.looks} />
+        <View id="end" shot={still(s.apart ? 'kopitiam' : 'home', s, s.apart ? 'strain' : '')} looks={s.looks}><Art place={s.apart ? 'kopitiam' : 'home'} looks={s.looks} /></View>
         <div className="panel">
           <h1>{f ? FIT_WORDS[f.fit] : 'A different road'}</h1>
           <p>{f ? f.text : `You and ${cleanName(s.names[1], 'your partner')} gave up the flat. It cost money, and it was still the right call for some couples. HDB lets you try again after a year.`}</p>
