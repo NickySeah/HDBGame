@@ -11,6 +11,7 @@ npm install
 npm run dev      # play while you edit
 npm test         # rules and 1,500 random playthroughs
 npm run build    # dist/index.html and dist/3d/, upload both
+npm run build:preview  # the same, for hosts that refuse .glb files (the Claude preview does)
 ```
 
 ## Where things are

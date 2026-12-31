@@ -7,7 +7,13 @@ const images = new THREE.TextureLoader()
 const url = (f: string) => `${import.meta.env.BASE_URL}3d/${f}`
 const once = <T>(make: (f: string) => Promise<T>) => { const m = new Map<string, Promise<T>>(); return (f: string) => { let p = m.get(f); if (!p) { p = make(f); p.catch(() => m.delete(f)); m.set(f, p) } return p } }
 
-export const model = once(async f => (await gltf.loadAsync(url(`${f}.glb`))).scene)
+export const model = once(async f => {
+  const r = await fetch(url(`${f}.glb`)).catch(() => null)
+  if (r?.ok) return (await gltf.parseAsync(await r.arrayBuffer(), '')).scene
+  // Some hosts, such as the Claude preview, do not serve .glb. `npm run build:preview` makes these copies for them.
+  const { glb } = await (await fetch(url(`${f}.json`))).json() as { glb: string }
+  return (await gltf.parseAsync(Uint8Array.from(atob(glb), c => c.charCodeAt(0)).buffer, '')).scene
+})
 /** How sharp slanted surfaces stay. The stage lowers it on weak devices. */
 export const quality = { max: 4 }
 const texture = (srgb: boolean) => once(async f => {
